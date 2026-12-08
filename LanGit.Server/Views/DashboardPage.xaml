@@ -1,0 +1,84 @@
+<UserControl x:Class="LanGit.Server.Views.DashboardPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+            <DockPanel>
+                <TextBlock Text="仪表盘" Style="{StaticResource PageTitle}" />
+                <Button Content="刷新" HorizontalAlignment="Right" Click="Refresh_Click" />
+            </DockPanel>
+
+            <UniformGrid Columns="3" Margin="0,0,0,8">
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="REST API" Foreground="#6B7280" />
+                        <TextBlock x:Name="ApiValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="SSH 服务" Foreground="#6B7280" />
+                        <TextBlock x:Name="SshValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="仓库数量" Foreground="#6B7280" />
+                        <TextBlock x:Name="RepoValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <UniformGrid Columns="3" Margin="0,0,0,16">
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="用户数量" Foreground="#6B7280" />
+                        <TextBlock x:Name="UserValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="今日推送（按 PushId 去重）" Foreground="#6B7280" />
+                        <TextBlock x:Name="PushValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="磁盘剩余" Foreground="#6B7280" />
+                        <TextBlock x:Name="DiskValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <GroupBox Header="健康检查" Padding="10" Margin="0,0,0,16">
+                <TextBlock x:Name="HealthText" TextWrapping="Wrap" Text="尚未检查。" />
+            </GroupBox>
+
+            <TextBlock Text="最近审计" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <DataGrid x:Name="RecentAuditGrid" Height="260">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="时间" Width="150"
+                                        Binding="{Binding OccurredAt, Converter={StaticResource UtcToLocal}}" />
+                    <DataGridTextColumn Header="动作" Width="120" Binding="{Binding Action}" />
+                    <DataGridTextColumn Header="结果" Width="80" Binding="{Binding Result}" />
+                    <DataGridTextColumn Header="用户" Width="110" Binding="{Binding UserName}" />
+                    <DataGridTextColumn Header="仓库" Width="120" Binding="{Binding RepositoryName}" />
+                    <DataGridTextColumn Header="Ref" Width="160" Binding="{Binding RefName}" />
+                    <DataGridTextColumn Header="原因" Width="*" Binding="{Binding Reason}" />
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <DockPanel Margin="0,16,0,4">
+                <TextBlock Text="服务端日志尾部" FontSize="16" FontWeight="SemiBold" />
+                <Button Content="打开日志目录" HorizontalAlignment="Right" Click="OpenLogs_Click" />
+            </DockPanel>
+            <TextBox x:Name="LogTailBox"
+                     Height="180"
+                     IsReadOnly="True"
+                     FontFamily="Consolas"
+                     TextWrapping="NoWrap"
+                     VerticalScrollBarVisibility="Auto"
+                     HorizontalScrollBarVisibility="Auto" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

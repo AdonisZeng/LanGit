@@ -1,0 +1,186 @@
+# LanGit
+
+https://github.com/AdonisZeng/LanGit.git
+
+## 构建、打包与发布流程（强制）
+
+本项目所有对外版本必须按本流程产出。设计基线见 `doc/Design.md`，安装脚本见 `installer/LanGit.iss` 与 `installer/build.ps1`。
+
+### 1. 交付形态
+
+- 只对外发布一个安装程序：`LanGit-Setup-<版本>.exe`。
+- 安装时可选：完整安装 / 仅服务器端 / 仅客户端 / 自定义。
+- 服务器端组件 = `LanGit.Server.exe` + `LanGit.Agent.exe`，两者必须位于同一目录，禁止拆开发布。
+- 客户端组件 = `LanGit.Studio.exe`，自包含单文件，目标机不需要 .NET、Git、OpenSSH Client。
+- `LanGit.Core`、`LanGit.Shared` 是库，不单独发布。
+- 安装包包含服务器端，Setup 始终请求管理员权限；仅安装客户端也会弹 UAC。
+- 安装器只部署程序与快捷方式；`lanssh` 账户、ACL、`sshd`、防火墙、管理员账号由 Server 首次配置向导完成。
+
+### 2. 版本规则
+
+- 版本号使用 `MAJOR.MINOR.PATCH`，Git tag 使用 `v<版本>`，例如 `v0.1.0`。
+- 同一次发布中以下四项必须完全一致：
+  1. Git tag；
+  2. `build.ps1 -Version`；
+  3. 安装包文件名 `LanGit-Setup-<版本>.exe`；
+  4. GitHub Release 标题。
+- 数据库迁移只向前；回滚依赖升级前备份，不依赖反向迁移。
+
+### 3. 开发机前置
+
+- Windows 10/11 x64。
+- .NET 10 SDK。
+- Inno Setup 6：`winget install JRSoftware.InnoSetup`。
+- 正式签名另需 Windows SDK 的 `signtool.exe` 与代码签名证书。
+- 目标服务器需 Git for Windows 2.35.2+ 与 OpenSSH Server；目标客户端无前置依赖。
+
+### 4. 编译检查
+
+```powershell
+dotnet build .\LanGit.slnx -c Release
+```
+
+必须 0 error。改动 Server/Agent/Studio 后，发布前在具备 Git 与 OpenSSH 的测试机完成一次冒烟：启动 Server、启动 Studio、登录、建仓、克隆、提交、推送。
+
+### 5. 发布与打包
+
+不签名（仅限内网测试）：
+
+```powershell
+pwsh .\installer\build.ps1 -Version 0.1.0
+```
+
+正式发布（签名）：
+
+```powershell
+# 1) 只发布 exe，不打包
+pwsh .\installer\build.ps1 -Version 0.1.0 -SkipInstaller
+
+# 2) 先签三个 exe，保证安装包内是已签名文件（在 Developer Command Prompt 执行）
+signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /a .\dist\LanGit-Server\LanGit.Server.exe
+signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /a .\dist\LanGit-Server\LanGit.Agent.exe
+signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /a .\dist\LanGit-Studio\LanGit.Studio.exe
+
+# 3) 用已签名的 exe 重新打包
+pwsh .\installer\build.ps1 -Version 0.1.0 -SkipPublish
+
+# 4) 签安装包
+signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /a .\dist\installer\LanGit-Setup-0.1.0.exe
+
+# 5) 签名后重算校验和（签名会改变文件哈希）
+$setup = Get-Item .\dist\installer\LanGit-Setup-0.1.0.exe
+$hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  $($setup.Name)" | Set-Content .\dist\installer\SHA256SUMS.txt -Encoding ascii
+```
+
+产物：
+
+```text
+dist\LanGit-Server\LanGit.Server.exe
+dist\LanGit-Server\LanGit.Agent.exe
+dist\LanGit-Studio\LanGit.Studio.exe
+dist\installer\LanGit-Setup-<版本>.exe
+dist\installer\SHA256SUMS.txt
+```
+
+### 6. 安装验收
+
+发布前必须在干净虚拟机完成：
+
+- 客户端机（无 .NET/Git/OpenSSH）：只装客户端，启动 Studio，登录、克隆、提交、推送。
+- 服务器机：只装服务器端，确认 `C:\Program Files\LanGit` 下 Server 与 Agent 同目录；首次配置向导完成；创建仓库；客户端可克隆/推送。
+- 同机安装两个组件：开始菜单两个入口；重复运行安装程序可追加组件。
+- 卸载只删程序文件，`%ProgramData%\LanGit` 的仓库、配置、审计数据保留。
+- 从上一个 Release 安装后，能通过“设置 → 程序更新”检查、下载并完成一次升级。
+- 安装包版本与 Git tag 一致；`SHA256SUMS.txt` 与文件一致；签名文件 `signtool verify /pa /v` 通过。
+
+### 7. GitHub 发布
+
+安装程序不要提交进 Git 仓库；必须作为 GitHub Release 资产上传。
+
+首次发布前：
+
+- 若本地尚未初始化仓库：
+
+```powershell
+git init -b main
+git remote add origin https://github.com/AdonisZeng/LanGit.git
+```
+
+- 若远程仓库已有提交，先 `git fetch origin` 并基于远程默认分支工作；禁止强推覆盖远程历史。
+- 确保 `.gitignore` 至少包含：
+
+```text
+bin/
+obj/
+dist/
+.vs/
+```
+
+提交并打 tag：
+
+```powershell
+git add .
+git commit -m "chore(release): v0.1.0"
+git tag v0.1.0
+git push origin main
+git push origin v0.1.0
+```
+
+GitHub → Releases → Draft a new release：
+
+- Tag 选择 `v0.1.0`，标题 `LanGit v0.1.0`。
+- 上传 `dist\installer\LanGit-Setup-0.1.0.exe` 与 `dist\installer\SHA256SUMS.txt`。
+- 说明必须写清：安装时可选服务器端/客户端；服务器端需 Git for Windows 2.35.2+ 与 OpenSSH Server；客户端零依赖；是否已签名；升级前备份数据库。
+- 稳定版设为 latest；预发布勾选 pre-release。
+
+或使用 GitHub CLI：
+
+```powershell
+gh release create v0.1.0 `
+  .\dist\installer\LanGit-Setup-0.1.0.exe `
+  .\dist\installer\SHA256SUMS.txt `
+  --title "LanGit v0.1.0" `
+  --notes "安装时可选服务器端或客户端；服务器端需 Git for Windows 2.35.2+ 与 OpenSSH Server。"
+```
+
+规则：
+
+- 单个 Release 资产必须小于 2 GiB；当前安装包远低于此限制。
+- Release 资产不需要 Git LFS，也不占用仓库体积；禁止把 exe 提交进仓库。
+- 私有仓库的 Release 资产匿名不可下载；对外分发使用公开仓库或内部文件服务器。
+- GitHub 不会为 exe 签名；未签名安装包会触发 SmartScreen/杀软提示。
+- 上传后必须从 Release 页面重新下载，校验 SHA256，并在干净机安装一次。
+
+### 8. 升级与回滚
+
+- 服务器升级：停止 Server → 用 `VACUUM INTO` 备份数据库，复制 `config\` 与 `repos\` → 运行新安装程序覆盖安装 → 启动 Server 执行迁移 → 校验 `authorized_keys`、hooks、`sshd`。
+- 客户端升级：通过程序内更新或安装包覆盖安装；`%APPDATA%\LanGit\` 配置保留。
+- 服务端 `/api/system/info` 的 `minClientVersion` 是客户端兼容门槛。
+- 回滚：恢复升级前数据库与旧版安装包；不要依赖 EF Core 反向迁移。
+- 卸载保留 `%ProgramData%\LanGit`；确认不再需要后人工删除。
+
+### 9. 程序内更新契约（GitHub Releases）
+
+客户端 Studio 与服务器 Server 的“设置 → 程序更新”直接读取 GitHub Releases，不经过 LanGit Server。
+
+- API：`GET https://api.github.com/repos/AdonisZeng/LanGit/releases/latest`。
+- 当前版本来自入口程序集版本；发布必须通过 `build.ps1 -Version <版本>` 注入，不要手工修改 `LanGitConstants.ServerVersion`。`MinClientVersion` 仅在需要阻断旧客户端时调整。
+- Release 必须是正式版并设为 latest；pre-release 与 draft 会被更新检查忽略。
+- Tag 必须是合法 SemVer（`v0.1.0` 或 `0.1.0`）。
+- Release 资产必须同时包含：
+  - `LanGit-Setup-<版本>.exe`
+  - `SHA256SUMS.txt`，格式为 `<sha256>  LanGit-Setup-<版本>.exe`
+- 不要重命名或删除已发布 Release 的资产；旧客户端会按资产 URL 下载。
+- 更新流程：检查 → 下载到 `%TEMP%\LanGit\Updates\` → 校验 SHA256 → 启动安装包（`/COMPONENTS=server|client /CLOSEAPPLICATIONS /NORESTART`）→ 当前进程退出 → Inno 的 postinstall 重新启动程序。
+- 仓库必须是公开的；私有仓库的 Release 资产匿名不可下载，更新功能会返回明确错误。
+- 当前为手动检查更新，不做启动自动检查，避免 GitHub API 限流。
+- 每次发布后必须做一次升级验收：安装上一个版本 → 检查更新 → 下载 → 安装 → 版本变化且数据保留。
+
+### 10. 禁止事项
+
+- 禁止用 `bin\Release` 当发布物；必须使用 `dist\` 下的 publish 产物。
+- 禁止只发布 Server 而不带 Agent，或把 Agent 作为独立用户入口。
+- 禁止提交 `bin/`、`obj/`、`dist/`、`.vs/`、任何 exe/pdb。
+- 禁止在未完成第 6 节验收的情况下发布。
+- 禁止在 Release 说明中省略服务器端前置依赖、签名状态或校验和。

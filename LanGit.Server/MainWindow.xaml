@@ -1,0 +1,48 @@
+<Window x:Class="LanGit.Server.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="LanGit 服务器管理"
+        Height="780"
+        Width="1220"
+        MinHeight="620"
+        MinWidth="960"
+        WindowStartupLocation="CenterScreen"
+        Loaded="Window_Loaded"
+        Closing="Window_Closing">
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Background="#1F2937" Padding="16,10">
+            <DockPanel>
+                <TextBlock Text="LanGit 服务器"
+                           Foreground="White"
+                           FontSize="18"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock x:Name="ApiStatusText"
+                               Text="API：启动中"
+                               Foreground="#93C5FD"
+                               VerticalAlignment="Center"
+                               Margin="0,0,16,0" />
+                    <Button Content="启动 / 停止 API" Click="RestartApi_Click" Padding="10,4" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <ListBox x:Name="NavList"
+                 DockPanel.Dock="Left"
+                 Width="180"
+                 BorderThickness="0"
+                 Background="#F3F4F6"
+                 SelectionChanged="Nav_SelectionChanged">
+            <ListBoxItem Content="仪表盘" Tag="dashboard" Padding="18,12" />
+            <ListBoxItem Content="仓库" Tag="repos" Padding="18,12" />
+            <ListBoxItem Content="用户" Tag="users" Padding="18,12" />
+            <ListBoxItem Content="审计" Tag="audit" Padding="18,12" />
+            <ListBoxItem Content="设置" Tag="settings" Padding="18,12" />
+        </ListBox>
+
+        <Grid Margin="16">
+            <ContentControl x:Name="PageHost" />
+        </Grid>
+    </DockPanel>
+</Window>

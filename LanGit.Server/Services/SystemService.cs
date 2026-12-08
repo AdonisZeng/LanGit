@@ -1,0 +1,104 @@
+using LanGit.Server.Data;
+using LanGit.Shared;
+using Microsoft.EntityFrameworkCore;
+
+namespace LanGit.Server.Services;
+
+/// <summary>
+/// 系统健康与运行状态检查，供仪表盘与 /api/system/health 共用。
+/// </summary>
+public sealed class SystemService
+{
+    private readonly AppDbContext _db;
+    private readonly SettingsService _settings;
+    private readonly HookService _hooks;
+    private readonly SshConfigService _sshConfig;
+
+    /// <summary>创建系统服务。</summary>
+    public SystemService(
+        AppDbContext db,
+        SettingsService settings,
+        HookService hooks,
+        SshConfigService sshConfig)
+    {
+        _db = db;
+        _settings = settings;
+        _hooks = hooks;
+        _sshConfig = sshConfig;
+    }
+
+    /// <summary>执行一次健康检查。</summary>
+    public async Task<HealthDto> GetHealthAsync(CancellationToken cancellationToken = default)
+    {
+        var databaseWritable = true;
+        try
+        {
+            await _db.Database.ExecuteSqlRawAsync("PRAGMA quick_check;", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            databaseWritable = false;
+        }
+
+        var agentPresent = Infrastructure.AgentLocator.FindExecutable() is not null;
+
+        var hooksComplete = true;
+        try
+        {
+            var ids = await _db.Repositories
+                .AsNoTracking()
+                .Select(x => x.Id)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            hooksComplete = ids.All(_hooks.Verify);
+        }
+        catch
+        {
+            hooksComplete = false;
+        }
+
+        var (sshdRunning, sshDetail) = await _sshConfig.GetSshdStatusAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        long freeBytes = 0;
+        try
+        {
+            var root = Path.GetPathRoot(_settings.Paths.Root);
+            if (!string.IsNullOrWhiteSpace(root))
+            {
+                freeBytes = new DriveInfo(root).AvailableFreeSpace;
+            }
+        }
+        catch
+        {
+            // 磁盘信息不可用时保持 0，界面会显示未知。
+        }
+
+        var details = new List<string>();
+        if (!databaseWritable)
+        {
+            details.Add("数据库不可写");
+        }
+
+        if (!agentPresent)
+        {
+            details.Add("未找到 LanGit.Agent.exe");
+        }
+
+        if (!hooksComplete)
+        {
+            details.Add("存在缺失的 hooks");
+        }
+
+        details.Add(sshDetail);
+
+        return new HealthDto(
+            databaseWritable,
+            agentPresent,
+            hooksComplete,
+            sshdRunning,
+            freeBytes,
+            string.Join("；", details));
+    }
+}

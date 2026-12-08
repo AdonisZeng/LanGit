@@ -1,0 +1,151 @@
+using LanGit.Core.Constants;
+using LanGit.Core.Paths;
+using LanGit.Server.Data;
+using LanGit.Server.Infrastructure;
+using LanGit.Shared;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+namespace LanGit.Server.Services;
+
+/// <summary>
+/// 后台任务：审计 spool 补录、统计刷新、hooks 巡检与日常清理。
+/// 所有任务独立捕获异常，任何失败都不得让后台循环退出。
+/// </summary>
+public sealed class BackgroundTaskService : BackgroundService
+{
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly SettingsService _settings;
+    private readonly FileLogger _logger;
+
+    /// <summary>创建后台任务服务。</summary>
+    public BackgroundTaskService(
+        IServiceScopeFactory scopeFactory,
+        SettingsService settings,
+        FileLogger logger)
+    {
+        _scopeFactory = scopeFactory;
+        _settings = settings;
+        _logger = logger;
+    }
+
+    /// <summary>后台循环。启动时先补录与巡检，之后每分钟扫描 spool。</summary>
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        await RunStartupTasksAsync(stoppingToken).ConfigureAwait(false);
+        var lastStats = DateTime.UtcNow;
+        var lastHooks = DateTime.UtcNow;
+        var lastCleanupDate = DateTime.Today;
+
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(LanGitConstants.AuditSpoolScanSeconds));
+        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var imported = await DbInitializer.IngestSpoolAsync(
+                        db,
+                        _settings.Paths.SpoolDir,
+                        _settings.Paths.DbPath,
+                        _logger.Warn,
+                        stoppingToken)
+                    .ConfigureAwait(false);
+                if (imported > 0)
+                {
+                    _logger.Info($"从 spool 补录 {imported} 条审计。");
+                }
+
+                if ((DateTime.UtcNow - lastHooks).TotalMinutes >= 10)
+                {
+                    lastHooks = DateTime.UtcNow;
+                    var repositoryService = scope.ServiceProvider.GetRequiredService<RepositoryService>();
+                    var hooks = scope.ServiceProvider.GetRequiredService<HookService>();
+                    foreach (var id in await repositoryService.GetAllIdsAsync(stoppingToken).ConfigureAwait(false))
+                    {
+                        await hooks.EnsureAsync(id, stoppingToken).ConfigureAwait(false);
+                    }
+                }
+
+                if ((DateTime.UtcNow - lastStats).TotalMinutes >= LanGitConstants.StatsRefreshMinutes)
+                {
+                    lastStats = DateTime.UtcNow;
+                    var repositoryService = scope.ServiceProvider.GetRequiredService<RepositoryService>();
+                    await repositoryService.RefreshStatsAsync(cancellationToken: stoppingToken)
+                        .ConfigureAwait(false);
+                }
+
+                if (DateTime.Today != lastCleanupDate)
+                {
+                    lastCleanupDate = DateTime.Today;
+                    _logger.CleanupOldLogs(LanGitConstants.LogRetentionDays);
+                    CleanupTrash();
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("后台任务失败：" + ex);
+            }
+        }
+    }
+
+    /// <summary>启动期补录 spool 并修复 hooks，避免管理界面尚未打开时长时间不一致。</summary>
+    private async Task RunStartupTasksAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await DbInitializer.IngestSpoolAsync(
+                    db,
+                    _settings.Paths.SpoolDir,
+                    _settings.Paths.DbPath,
+                    _logger.Warn,
+                    stoppingToken)
+                .ConfigureAwait(false);
+
+            var repositoryService = scope.ServiceProvider.GetRequiredService<RepositoryService>();
+            var hooks = scope.ServiceProvider.GetRequiredService<HookService>();
+            foreach (var id in await repositoryService.GetAllIdsAsync(stoppingToken).ConfigureAwait(false))
+            {
+                await hooks.EnsureAsync(id, stoppingToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("启动后台任务失败：" + ex);
+        }
+    }
+
+    /// <summary>删除回收目录中超过保留期的仓库。</summary>
+    private void CleanupTrash()
+    {
+        try
+        {
+            var trash = _settings.Paths.TrashDir;
+            if (!Directory.Exists(trash))
+            {
+                return;
+            }
+
+            var threshold = DateTime.Now.AddDays(-LanGitConstants.TrashRetentionDays);
+            foreach (var directory in Directory.EnumerateDirectories(trash))
+            {
+                if (Directory.GetLastWriteTime(directory) < threshold)
+                {
+                    Directory.Delete(directory, recursive: true);
+                    _logger.Info("已清理回收目录：" + directory);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("清理回收目录失败：" + ex.Message);
+        }
+    }
+}

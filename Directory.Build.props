@@ -1,0 +1,10 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- 本地直接 build 与 Release 发布共用默认版本；build.ps1 -Version 会覆盖。 -->
+    <Version>0.1.0</Version>
+    <Authors>LanGit</Authors>
+    <Product>LanGit</Product>
+  </PropertyGroup>
+
+</Project>
