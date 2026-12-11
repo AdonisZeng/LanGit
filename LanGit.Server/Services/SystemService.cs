@@ -60,6 +60,10 @@ public sealed class SystemService
 
         var (sshdRunning, sshDetail) = await _sshConfig.GetSshdStatusAsync(cancellationToken)
             .ConfigureAwait(false);
+        var sshAccountPresent = await _sshConfig.IsLocalUserPresentAsync(
+                _settings.Config.SshUser,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         long freeBytes = 0;
         try
@@ -92,6 +96,10 @@ public sealed class SystemService
         }
 
         details.Add(sshDetail);
+        if (sshdRunning && !sshAccountPresent)
+        {
+            details.Add($"SSH 账户 {_settings.Config.SshUser} 不存在，客户端无法克隆或推送");
+        }
 
         return new HealthDto(
             databaseWritable,
@@ -99,6 +107,7 @@ public sealed class SystemService
             hooksComplete,
             sshdRunning,
             freeBytes,
-            string.Join("；", details));
+            string.Join("；", details),
+            sshAccountPresent);
     }
 }

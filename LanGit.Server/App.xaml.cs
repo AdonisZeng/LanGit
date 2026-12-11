@@ -5,6 +5,8 @@ using LanGit.Server.Api;
 using LanGit.Server.Data;
 using LanGit.Server.Services;
 using LanGit.Server.Views;
+using LanGit.Shared.Diagnostics;
+using LanGit.Ui.Theming;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -41,12 +43,24 @@ public partial class App : System.Windows.Application
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
+        // 日志必须在任何服务之前就绪：exe 同级 logs 下每次启动新建一个 .txt，
+        // 并清理超过保留期的历史文件。这样启动早期异常也有据可查。
+        AppLog.Initialize("server");
+        AppLog.Info("Server 启动流程开始。");
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+
         try
         {
             var paths = new LanPaths();
             Settings = new SettingsService(paths);
             await Settings.LoadAsync().ConfigureAwait(true);
             paths.EnsureDirectories();
+
+            // 主题必须在任何窗口创建前应用，避免首帧闪一下默认配色。
+            ThemeManager.Apply(Settings.Config.Theme);
+            AppLog.Info("配置已加载：API " + Settings.Config.ApiBindAddress + ":" + Settings.Config.ApiPort
+                        + "，SSH 端口 " + Settings.Config.SshPort + "，SSH 账户 " + Settings.Config.SshUser + "。");
 
             var options = new DbContextOptionsBuilder<AppDbContext>()
                 .UseSqlite(DbInitializer.BuildConnectionString(paths.DbPath))
@@ -74,10 +88,12 @@ public partial class App : System.Windows.Application
                 await _api.StartAsync().ConfigureAwait(true);
                 IsApiRunning = true;
                 Settings.Logger.Info("REST API 已启动。");
+                AppLog.Info("REST API 已启动。");
             }
             catch (Exception ex)
             {
                 Settings.Logger.Error("启动 REST API 失败：" + ex);
+                AppLog.Error("启动 REST API 失败。", ex);
                 MessageBox.Show(
                     "REST API 启动失败：" + ex.Message
                     + "\n可在“设置”页修改端口后重启程序。",
@@ -95,6 +111,7 @@ public partial class App : System.Windows.Application
             var window = new MainWindow();
             MainWindow = window;
             window.Show();
+            AppLog.Info("主窗口已显示，日志文件：" + AppLog.CurrentFile);
 
             if (!string.IsNullOrWhiteSpace(Settings.SecurityNotice))
             {
@@ -103,6 +120,7 @@ public partial class App : System.Windows.Application
         }
         catch (Exception ex)
         {
+            AppLog.Error("LanGit 启动失败。", ex);
             MessageBox.Show(
                 "LanGit 启动失败：" + ex.Message,
                 "LanGit",
@@ -163,6 +181,7 @@ public partial class App : System.Windows.Application
         catch (Exception ex)
         {
             Settings.Logger.Error("启动 REST API 失败：" + ex);
+            AppLog.Error("启动 REST API 失败。", ex);
             MessageBox.Show("启动 API 失败：" + ex.Message, "LanGit", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
@@ -266,6 +285,7 @@ public partial class App : System.Windows.Application
         try
         {
             Settings.Logger.Error("UI 未处理异常：" + e.Exception);
+            AppLog.Error("UI 未处理异常。", e.Exception);
         }
         catch
         {
@@ -303,6 +323,22 @@ public partial class App : System.Windows.Application
             // 退出阶段不再处理异常。
         }
 
+        AppLog.Info("Server 正在退出。");
         base.OnExit(e);
+    }
+
+    /// <summary>非托管域未处理异常：只能记录，进程随后终止。</summary>
+    private static void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        AppLog.Error(
+            "进程级未处理异常（即将终止=" + e.IsTerminating + "）。",
+            e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString()));
+    }
+
+    /// <summary>未观察到的 Task 异常：记录但不再抛出。</summary>
+    private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        AppLog.Error("未观察到的 Task 异常。", e.Exception);
+        e.SetObserved();
     }
 }

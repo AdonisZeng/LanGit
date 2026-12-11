@@ -5,7 +5,7 @@
     先 dotnet publish 服务端（Server + Agent）与客户端（Studio），
     再调用 Inno Setup 的 ISCC.exe 生成 dist\installer\LanGit-Setup-<版本>.exe。
 .PARAMETER Version
-    安装程序版本号，默认 0.1.0。
+    安装程序版本号，默认 0.2.0。
 .PARAMETER SkipPublish
     跳过 dotnet publish，直接使用现有 dist 产物编译安装包。
 .PARAMETER SkipInstaller
@@ -13,7 +13,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.0',
     [switch]$SkipPublish,
     [switch]$SkipInstaller
 )

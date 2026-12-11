@@ -33,6 +33,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\LanGit.Core\LanGit.Core.csproj" />
     <ProjectReference Include="..\LanGit.Shared\LanGit.Shared.csproj" />
+    <ProjectReference Include="..\LanGit.Ui\LanGit.Ui.csproj" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.0">
       <PrivateAssets>all</PrivateAssets>

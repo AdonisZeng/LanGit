@@ -25,6 +25,34 @@ public partial class FirstRunWindow : Window
         SshPortBox.Text = settings.Config.SshPort.ToString();
         SshUserBox.Text = settings.Config.SshUser;
         GitPathBox.Text = settings.Config.GitPath;
+        ApiPortBox.TextChanged += (_, _) => RefreshClientHint();
+        ApiBindBox.TextChanged += (_, _) => RefreshClientHint();
+        AdminNameBox.TextChanged += (_, _) => RefreshClientHint();
+        RefreshClientHint();
+    }
+
+    /// <summary>按当前端口与网卡刷新“客户端要怎么连”一栏。</summary>
+    private void RefreshClientHint()
+    {
+        var port = int.TryParse(ApiPortBox.Text.Trim(), out var parsed) ? parsed : _settings.Config.ApiPort;
+        var addresses = ClientGuideBuilder.LanAddresses();
+        var machine = Environment.MachineName;
+        var primary = ClientGuideBuilder.PrimaryAddress(addresses, machine);
+
+        ClientAddressBox.Text = $"{primary}:{port}";
+        LanAddressCombo.ItemsSource = addresses.Count == 0
+            ? new[] { $"{machine}:{port}（未检测到局域网网卡）" }
+            : addresses.Select(x => $"{x}:{port}").ToArray();
+        LanAddressCombo.SelectedIndex = 0;
+
+        var adminName = AdminNameBox.Text.Trim();
+        ClientUserNameBox.Text = adminName.Length == 0
+            ? "（即第 3 步填写的管理员登录名）"
+            : adminName + "；密码使用第 3 步填写的密码。";
+
+        ClientAddressBox.Text = ClientGuideBuilder.IsLocalOnly(ApiBindBox.Text)
+            ? ClientAddressBox.Text + "（绑定地址只监听本机，别的电脑连不上，请改为 0.0.0.0）"
+            : ClientAddressBox.Text;
     }
 
     /// <summary>执行环境检查并展示结果。</summary>
@@ -119,6 +147,7 @@ public partial class FirstRunWindow : Window
                         password)
                     .ConfigureAwait(true);
                 StatusText.Text = "管理员账号已创建。";
+                ClientUserNameBox.Text = userName + "；密码使用第 3 步填写的密码。";
             }
             else
             {
@@ -128,7 +157,18 @@ public partial class FirstRunWindow : Window
             _settings.Config.Configured = true;
             await _settings.SaveConfigAsync().ConfigureAwait(true);
 
-            var summary = new List<string> { "基础配置已保存。" };
+            var primary = ClientGuideBuilder.PrimaryAddress(
+                ClientGuideBuilder.LanAddresses(),
+                Environment.MachineName);
+            var summary = new List<string>
+            {
+                "基础配置已保存。",
+                "客户端登录页填写：服务器地址 " + primary + ":" + apiPort
+                + "，用户名 " + AdminNameBox.Text.Trim() + "，密码为刚才设置的密码。",
+                "克隆地址示例：ssh://" + _settings.Config.SshUser + "@" + primary + ":"
+                + _settings.Config.SshPort + "/<仓库名>.git",
+                "完成向导后可在服务器主界面“客户端接入”页查看完整检查清单，并复制可直接转发的说明。",
+            };
             if (ApplySshCheckBox.IsChecked == true)
             {
                 StatusText.Text = "正在应用 SSH 配置，请稍候...";

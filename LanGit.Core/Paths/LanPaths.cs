@@ -130,6 +130,9 @@ public sealed class LanServerConfig
     /// <summary>SSH 配置托管块是否已应用。</summary>
     public bool SshConfigured { get; set; }
 
+    /// <summary>管理界面主题：Dark 或 Light；为空按 Dark 处理。</summary>
+    public string Theme { get; set; } = "Dark";
+
     /// <summary>复制当前配置，避免调用方意外修改共享实例。</summary>
     public LanServerConfig Clone()
     {

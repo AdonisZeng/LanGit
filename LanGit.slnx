@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="LanGit.Core\LanGit.Core.csproj" />
+  <Project Path="LanGit.Ui\LanGit.Ui.csproj" />
   <Project Path="LanGit.Shared\LanGit.Shared.csproj" />
   <Project Path="LanGit.Agent\LanGit.Agent.csproj" />
   <Project Path="LanGit.Server\LanGit.Server.csproj" />

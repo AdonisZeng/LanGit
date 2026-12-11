@@ -6,27 +6,27 @@
         Width="520"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize">
-    <StackPanel Margin="20">
-        <TextBlock Text="登录名（3-32 位字母、数字、点、下划线或连字符）" />
+    <StackPanel Margin="24">
+        <TextBlock Text="登录名（3-32 位字母、数字、点、下划线或连字符）" Style="{StaticResource FieldLabel}" />
         <TextBox x:Name="NameBox" />
-        <TextBlock Text="显示名" />
+        <TextBlock Text="显示名" Style="{StaticResource FieldLabel}" Margin="0,10,0,5" />
         <TextBox x:Name="DisplayBox" />
-        <TextBlock Text="邮箱（可选）" />
+        <TextBlock Text="邮箱（可选）" Style="{StaticResource FieldLabel}" Margin="0,10,0,5" />
         <TextBox x:Name="EmailBox" />
-        <TextBlock Text="角色" />
+        <TextBlock Text="角色" Style="{StaticResource FieldLabel}" Margin="0,10,0,5" />
         <ComboBox x:Name="RoleCombo">
             <ComboBoxItem Content="Developer" />
             <ComboBoxItem Content="ReadOnly" />
             <ComboBoxItem Content="Admin" />
         </ComboBox>
-        <TextBlock Text="初始密码（至少 8 位，包含字母与数字）" />
+        <TextBlock Text="初始密码（至少 8 位，包含字母与数字）" Style="{StaticResource FieldLabel}" Margin="0,10,0,5" />
         <PasswordBox x:Name="PasswordBox" />
-        <TextBlock Text="确认密码" />
+        <TextBlock Text="确认密码" Style="{StaticResource FieldLabel}" Margin="0,10,0,5" />
         <PasswordBox x:Name="ConfirmBox" />
-        <TextBlock Text="新建用户首次登录必须修改密码。" Foreground="#6B7280" Margin="0,8,0,0" />
+        <TextBlock Text="新建用户首次登录必须修改密码。" Style="{StaticResource CaptionText}" Margin="0,10,0,0" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button Content="取消" Click="Cancel_Click" />
-            <Button Content="创建" Click="Create_Click" IsDefault="True" />
+            <Button Content="取消" Style="{StaticResource GhostButton}" Click="Cancel_Click" />
+            <Button Content="创建" Style="{StaticResource PrimaryButton}" Click="Create_Click" IsDefault="True" Margin="8,0,0,0" />
         </StackPanel>
     </StackPanel>
 </Window>

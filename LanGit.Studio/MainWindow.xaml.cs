@@ -1,19 +1,25 @@
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using LanGit.Shared;
+using LanGit.Shared.Diagnostics;
 using LanGit.Studio.Services;
 using LanGit.Studio.Views;
 
 namespace LanGit.Studio;
 
 /// <summary>
-/// 主窗口壳。负责登录态切换与 DPAPI 会话持久化。
+/// 主窗口壳。负责登录态切换、DPAPI 会话持久化与深色标题栏。
 /// </summary>
 public partial class MainWindow : Window
 {
+    private const int DwmwaUseImmersiveDarkMode = 20;
+
     /// <summary>创建主窗口。</summary>
     public MainWindow()
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => ApplyDarkTitleBar();
     }
 
     /// <summary>加载后尝试恢复会话，失败则显示登录页。</summary>
@@ -33,11 +39,13 @@ public partial class MainWindow : Window
             }
             catch (ApiClientException ex) when (ex.StatusCode is 401 or 403)
             {
+                AppLog.Info("会话已失效（HTTP " + ex.StatusCode + "），清除本地会话。");
                 api.Dispose();
                 App.ConfigService.ClearSession();
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("自动恢复会话失败：" + ex.Message);
                 api.Dispose();
                 ShowLogin("无法自动恢复会话，请重新登录。");
                 return;
@@ -99,11 +107,35 @@ public partial class MainWindow : Window
                 config.SshPublicKeyPath,
                 Environment.MachineName);
         }
-        catch
+        catch (Exception ex)
         {
             // 密钥问题会在克隆/推送时给出明确错误，此处不打断会话恢复。
+            AppLog.Warn("恢复会话时准备 SSH 密钥失败：" + ex.Message);
         }
     }
+
+    /// <summary>使用 DWM 深色模式让系统标题栏与深色主题一致。</summary>
+    private void ApplyDarkTitleBar()
+    {
+        try
+        {
+            var handle = new WindowInteropHelper(this).Handle;
+            var enabled = 1;
+            // Windows 10 1903+ 与 Windows 11 均支持；失败时退回系统默认标题栏。
+            DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref enabled, sizeof(int));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug("设置深色标题栏失败：" + ex.Message);
+        }
+    }
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmSetWindowAttribute(
+        IntPtr window,
+        int attribute,
+        ref int value,
+        int size);
 }
 
 /// <summary>登录成功后的运行上下文。</summary>

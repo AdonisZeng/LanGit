@@ -1,0 +1,52 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+
+    <!--
+        调色板：只有颜色。
+        ThemeManager 切换主题时整体替换本字典，所以引用方必须用 DynamicResource。
+        默认值必须与 ThemeColors.Dark 一致。
+    -->
+    <sys:String x:Key="Palette">1</sys:String>
+
+    <SolidColorBrush x:Key="BgRoot" Color="#0B0F19" />
+    <SolidColorBrush x:Key="BgSurface" Color="#111725" />
+    <SolidColorBrush x:Key="BgElevated" Color="#171F30" />
+    <SolidColorBrush x:Key="BgHover" Color="#1D2740" />
+    <SolidColorBrush x:Key="BgActive" Color="#243052" />
+    <SolidColorBrush x:Key="RowDivider" Color="#1A2233" />
+    <SolidColorBrush x:Key="BorderSoft" Color="#232C40" />
+    <SolidColorBrush x:Key="BorderStrong" Color="#303C58" />
+    <SolidColorBrush x:Key="BorderHover" Color="#3C4C6E" />
+    <SolidColorBrush x:Key="Accent" Color="#5B8CFF" />
+    <SolidColorBrush x:Key="AccentHover" Color="#7AA2FF" />
+    <SolidColorBrush x:Key="AccentPressed" Color="#4577E8" />
+    <SolidColorBrush x:Key="AccentSoft" Color="#1B2949" />
+    <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="TextPrimary" Color="#E7ECF6" />
+    <SolidColorBrush x:Key="TextSecondary" Color="#9AA6BF" />
+    <SolidColorBrush x:Key="TextMuted" Color="#66718B" />
+    <SolidColorBrush x:Key="Success" Color="#3DD68C" />
+    <SolidColorBrush x:Key="Warning" Color="#F5B544" />
+    <SolidColorBrush x:Key="Danger" Color="#F2707D" />
+    <SolidColorBrush x:Key="DangerSoft" Color="#2A1620" />
+    <SolidColorBrush x:Key="DangerBorder" Color="#4A2431" />
+    <SolidColorBrush x:Key="Info" Color="#57B6F7" />
+    <SolidColorBrush x:Key="Purple" Color="#A78BFA" />
+    <SolidColorBrush x:Key="WarningSoft" Color="#2A1F0E" />
+    <SolidColorBrush x:Key="ScrollThumb" Color="#3A4763" />
+    <SolidColorBrush x:Key="ScrollThumbHover" Color="#4E5E80" />
+    <SolidColorBrush x:Key="HeroStart" Color="#101830" />
+    <SolidColorBrush x:Key="HeroEnd" Color="#0B0F19" />
+
+    <LinearGradientBrush x:Key="AccentGradient" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#5B8CFF" />
+        <GradientStop Offset="1" Color="#8B6BFF" />
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="HeroGradient" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#101830" />
+        <GradientStop Offset="1" Color="#0B0F19" />
+    </LinearGradientBrush>
+
+</ResourceDictionary>

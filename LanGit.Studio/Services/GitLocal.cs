@@ -3,11 +3,11 @@ using LibGit2Sharp;
 
 namespace LanGit.Studio.Services;
 
-/// <summary>工作区变更行。</summary>
-public sealed record ChangeRow(string Path, string State, bool Staged);
+/// <summary>工作区变更行。Code 为 A/M/D/R/! 单字符标记，Name 与 Folder 供两行式展示使用。</summary>
+public sealed record ChangeRow(string Path, string State, bool Staged, string Code, string Name, string Folder);
 
 /// <summary>历史提交行（不持有 Repository 引用）。</summary>
-public sealed record CommitRow(string Sha, string ShortSha, string Message, string Author, string When);
+public sealed record CommitRow(string Sha, string ShortSha, string Message, string Author, string When, string Initials);
 
 /// <summary>本地分支行。</summary>
 public sealed record BranchRow(string Name, bool IsCurrent, int? Ahead, int? Behind);
@@ -58,7 +58,9 @@ public static class GitLocal
                                          | FileStatus.DeletedFromIndex
                                          | FileStatus.RenamedInIndex
                                          | FileStatus.TypeChangeInIndex)) != 0;
-            rows.Add(new ChangeRow(entry.FilePath, Describe(entry.State), staged));
+            var name = System.IO.Path.GetFileName(entry.FilePath);
+            var folder = System.IO.Path.GetDirectoryName(entry.FilePath)?.Replace('\\', '/') ?? string.Empty;
+            rows.Add(new ChangeRow(entry.FilePath, Describe(entry.State), staged, CodeFor(entry.State), name, folder));
         }
 
         return rows;
@@ -107,7 +109,8 @@ public static class GitLocal
                 commit.Sha[..8],
                 commit.MessageShort,
                 commit.Author.Name,
-                commit.Author.When.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")))
+                commit.Author.When.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+                InitialsOf(commit.Author.Name)))
             .ToList();
     }
 
@@ -242,6 +245,94 @@ public static class GitLocal
         var commit = repo.Lookup<Commit>(prePullSha)
                      ?? throw new InvalidOperationException("拉取前的提交不存在。");
         repo.Reset(ResetMode.Hard, commit);
+    }
+
+    /// <summary>丢弃指定文件的未暂存改动。</summary>
+    public static void DiscardFiles(string path, IEnumerable<string> files)
+    {
+        using var repo = new Repository(path);
+        var list = files.ToList();
+        if (list.Count == 0 || repo.Head.Tip is null)
+        {
+            return;
+        }
+
+        var status = repo.RetrieveStatus(new StatusOptions());
+        var untracked = new List<string>();
+        var tracked = new List<string>();
+        foreach (var file in list)
+        {
+            var entry = status.FirstOrDefault(x => string.Equals(x.FilePath, file, StringComparison.Ordinal));
+            if (entry is null)
+            {
+                continue;
+            }
+
+            if ((entry.State & FileStatus.NewInWorkdir) != 0)
+            {
+                untracked.Add(file);
+            }
+            else
+            {
+                tracked.Add(file);
+            }
+        }
+
+        foreach (var file in untracked)
+        {
+            var full = System.IO.Path.Combine(repo.Info.WorkingDirectory, file);
+            if (File.Exists(full))
+            {
+                File.Delete(full);
+            }
+        }
+
+        if (tracked.Count > 0)
+        {
+            repo.CheckoutPaths(
+                repo.Head.Tip.Sha,
+                tracked,
+                new CheckoutOptions { CheckoutModifiers = CheckoutModifiers.Force });
+        }
+    }
+
+    /// <summary>取作者名首字作为头像占位。</summary>
+    private static string InitialsOf(string name)
+    {
+        var text = (name ?? string.Empty).Trim();
+        return text.Length == 0 ? "?" : text[..1].ToUpperInvariant();
+    }
+
+    /// <summary>把文件状态位折算为单字符标记。</summary>
+    private static string CodeFor(FileStatus status)
+    {
+        if ((status & FileStatus.Conflicted) != 0)
+        {
+            return "!";
+        }
+
+        if ((status & (FileStatus.NewInIndex | FileStatus.NewInWorkdir)) != 0)
+        {
+            return "A";
+        }
+
+        if ((status & (FileStatus.DeletedFromIndex | FileStatus.DeletedFromWorkdir)) != 0)
+        {
+            return "D";
+        }
+
+        if ((status & (FileStatus.RenamedInIndex | FileStatus.RenamedInWorkdir)) != 0)
+        {
+            return "R";
+        }
+
+        if ((status & (FileStatus.ModifiedInIndex | FileStatus.ModifiedInWorkdir
+                       | FileStatus.TypeChangeInIndex | FileStatus.TypeChangeInWorkdir)) != 0)
+        {
+            return "M";
+        }
+
+        return "?";
     }
 
     /// <summary>把文件状态位翻译为中文描述。</summary>

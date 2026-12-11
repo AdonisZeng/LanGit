@@ -23,6 +23,12 @@ public sealed class SshConfigService
     private readonly SshKeyService _sshKeys;
     private readonly LanPaths _paths;
 
+    /// <summary>最近一次账户创建失败的原因，供界面与日志使用。</summary>
+    private string _localUserError = string.Empty;
+
+    /// <summary>账户存在性探测缓存，避免健康检查频繁启动 PowerShell。</summary>
+    private (string UserName, bool Present, DateTime CheckedAt)? _accountProbeCache;
+
     /// <summary>创建 SSH 配置服务。</summary>
     public SshConfigService(SettingsService settings, SshKeyService sshKeys)
     {
@@ -72,24 +78,54 @@ public sealed class SshConfigService
         }
 
         var user = _settings.Config.SshUser;
+        var userReady = false;
         try
         {
-            var created = await EnsureLocalUserAsync(user, cancellationToken).ConfigureAwait(false);
-            Info(created ? $"已创建本地账户 {user}。" : $"本地账户 {user} 已存在。");
+            var state = await GetLocalUserStateAsync(user, cancellationToken).ConfigureAwait(false);
+            if (state == LocalUserState.Unknown)
+            {
+                // 探测超时或被拦截时不能假定账户不存在，更不能盲目创建：先修环境，再重新应用。
+                Fail("检测本地账户失败：PowerShell 未在限期内返回，疑似被安全软件拦截或 Server 未以管理员身份运行。已跳过账户创建。");
+            }
+            else if (state == LocalUserState.Present)
+            {
+                Info($"本地账户 {user} 已存在。");
+                userReady = true;
+            }
+            else
+            {
+                var created = await CreateLocalUserAsync(user, cancellationToken).ConfigureAwait(false);
+                userReady = created;
+                if (created)
+                {
+                    Info($"已创建本地账户 {user}。");
+                }
+                else
+                {
+                    Fail("创建 SSH 账户失败：" + _localUserError);
+                }
+            }
         }
         catch (Exception ex)
         {
             Fail("创建 SSH 账户失败：" + ex.Message);
         }
 
-        try
+        if (userReady)
         {
-            EnsureUserProfile(user);
-            Info("SSH 账户目录已就绪。");
+            try
+            {
+                EnsureUserProfile(user);
+                Info("SSH 账户目录已就绪。");
+            }
+            catch (Exception ex)
+            {
+                Fail("创建 SSH 账户目录失败：" + ex.Message);
+            }
         }
-        catch (Exception ex)
+        else
         {
-            Fail("创建 SSH 账户目录失败：" + ex.Message);
+            Fail("SSH 通道未就绪：本地账户不可用。已跳过账户目录、.gitconfig、authorized_keys、目录 ACL 与 sshd 配置——这些步骤在账户缺失时既不生效，也会产生误导性的成功提示。");
         }
 
         try
@@ -113,45 +149,54 @@ public sealed class SshConfigService
             Fail("写入 ssh-shell.cmd 失败：" + ex.Message);
         }
 
-        try
+        if (userReady)
         {
-            WriteGitConfig(user);
-            Info("lanssh 的 .gitconfig 已写入 safe.directory。");
-        }
-        catch (Exception ex)
-        {
-            Fail("写入 .gitconfig 失败：" + ex.Message);
-        }
-
-        try
-        {
-            await _sshKeys.RebuildAuthorizedKeysAsync(cancellationToken).ConfigureAwait(false);
-            Info("authorized_keys 已重建。");
-        }
-        catch (Exception ex)
-        {
-            Fail("重建 authorized_keys 失败：" + ex.Message);
+            try
+            {
+                WriteGitConfig(user);
+                Info($"{user} 的 .gitconfig 已写入 safe.directory。");
+            }
+            catch (Exception ex)
+            {
+                Fail("写入 .gitconfig 失败：" + ex.Message);
+            }
         }
 
-        try
+        if (userReady)
         {
-            ApplyDirectoryAcls(user);
-            Info("目录 ACL 已应用。");
-        }
-        catch (Exception ex)
-        {
-            Fail("应用目录 ACL 失败：" + ex.Message);
+            try
+            {
+                await _sshKeys.RebuildAuthorizedKeysAsync(cancellationToken).ConfigureAwait(false);
+                Info("authorized_keys 已重建。");
+            }
+            catch (Exception ex)
+            {
+                Fail("重建 authorized_keys 失败：" + ex.Message);
+            }
+
+            try
+            {
+                ApplyDirectoryAcls(user);
+                Info("目录 ACL 已应用。");
+            }
+            catch (Exception ex)
+            {
+                Fail("应用目录 ACL 失败：" + ex.Message);
+            }
         }
 
-        try
+        if (userReady)
         {
-            var sshdResult = await ApplySshdConfigAsync(user, cancellationToken).ConfigureAwait(false);
-            messages.AddRange(sshdResult.Messages);
-            success &= sshdResult.Success;
-        }
-        catch (Exception ex)
-        {
-            Fail("配置 sshd 失败：" + ex.Message);
+            try
+            {
+                var sshdResult = await ApplySshdConfigAsync(user, cancellationToken).ConfigureAwait(false);
+                messages.AddRange(sshdResult.Messages);
+                success &= sshdResult.Success;
+            }
+            catch (Exception ex)
+            {
+                Fail("配置 sshd 失败：" + ex.Message);
+            }
         }
 
         try
@@ -244,38 +289,155 @@ public sealed class SshConfigService
         }
     }
 
-    /// <summary>创建本地非管理员账户；已存在则返回 false。</summary>
-    private async Task<bool> EnsureLocalUserAsync(string userName, CancellationToken cancellationToken)
+    /// <summary>
+    /// 供健康检查使用的账户存在性探测。超时视为不可用（返回 false），
+    /// 因为此时 SSH 登录同样不可靠。
+    /// </summary>
+    public async Task<bool> IsLocalUserPresentAsync(
+        string userName,
+        CancellationToken cancellationToken = default)
     {
-        var check = await ShellRunner.RunAsync(
-                "net.exe",
-                new[] { "user", userName },
-                10000,
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (check.ExitCode == 0)
+        // 健康检查会被仪表盘反复调用，缓存 30 秒，避免每次刷新都拉起一个 PowerShell。
+        if (_accountProbeCache is { } cached
+            && string.Equals(cached.UserName, userName, StringComparison.OrdinalIgnoreCase)
+            && DateTime.UtcNow - cached.CheckedAt < TimeSpan.FromSeconds(30))
         {
+            return cached.Present;
+        }
+
+        try
+        {
+            var state = await GetLocalUserStateAsync(userName, cancellationToken).ConfigureAwait(false);
+            var present = state == LocalUserState.Present;
+            _accountProbeCache = (userName, present, DateTime.UtcNow);
+            return present;
+        }
+        catch (Exception ex)
+        {
+            _settings.Logger.Warn("探测 SSH 账户失败：" + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>本地账户探测结果。</summary>
+    private enum LocalUserState
+    {
+        /// <summary>账户存在。</summary>
+        Present,
+
+        /// <summary>账户不存在。</summary>
+        Missing,
+
+        /// <summary>探测超时或无法判定；绝不能据此创建账户。</summary>
+        Unknown,
+    }
+
+    /// <summary>
+    /// 用 PowerShell 读取本地账户状态。超时与“不存在”严格区分：
+    /// 超时返回 Unknown，调用方必须停止后续依赖账户的步骤。
+    /// </summary>
+    private async Task<LocalUserState> GetLocalUserStateAsync(
+        string userName,
+        CancellationToken cancellationToken)
+    {
+        var script =
+            "$ErrorActionPreference = 'Stop'; " +
+            "if (Get-LocalUser -Name $env:LANGIT_SSH_USER -ErrorAction SilentlyContinue) " +
+            "{ 'present' } else { 'missing' }";
+        var result = await RunPowerShellWithUserAsync(script, userName, 60000, cancellationToken)
+            .ConfigureAwait(false);
+        if (result.TimedOut)
+        {
+            _settings.Logger.Error("探测本地账户超时：" + result.Output);
+            return LocalUserState.Unknown;
+        }
+
+        var output = result.Output;
+        if (result.ExitCode == 0
+            && output.Contains("present", StringComparison.OrdinalIgnoreCase)
+            && !output.Contains("missing", StringComparison.OrdinalIgnoreCase))
+        {
+            return LocalUserState.Present;
+        }
+
+        if (result.ExitCode == 0 && output.Contains("missing", StringComparison.OrdinalIgnoreCase))
+        {
+            return LocalUserState.Missing;
+        }
+
+        _settings.Logger.Error("探测本地账户失败（退出码 " + result.ExitCode + "）：" + output);
+        return LocalUserState.Unknown;
+    }
+
+    /// <summary>
+    /// 创建本地非管理员账户。密码通过环境变量传入，不出现在命令行与日志中。
+    /// 返回 true 表示账户已就绪；失败时把原因写入 <c>_localUserError</c>，绝不抛出误导性的“超时”。
+    /// </summary>
+    private async Task<bool> CreateLocalUserAsync(string userName, CancellationToken cancellationToken)
+    {
+        // 追加 aA1!，确保同时满足长度、大小写与符号要求。
+        var password = PasswordHasher.GenerateTemporaryPassword(20) + "aA1!";
+        var script =
+            "$ErrorActionPreference = 'Stop'; " +
+            "try { " +
+            "if (Get-LocalUser -Name $env:LANGIT_SSH_USER -ErrorAction SilentlyContinue) { 'exists'; exit 0 }; " +
+            "$secure = ConvertTo-SecureString $env:LANGIT_SSH_PASSWORD -AsPlainText -Force; " +
+            "$user = New-LocalUser -Name $env:LANGIT_SSH_USER -Password $secure " +
+            "-FullName 'LanGit SSH' -Description 'LanGit SSH account' " +
+            "-PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword; " +
+            "$user | Out-Null; 'created' " +
+            "} catch { 'error: ' + $_.Exception.Message; exit 1 }";
+
+        var result = await RunPowerShellWithUserAsync(script, userName, 60000, cancellationToken, password)
+            .ConfigureAwait(false);
+        if (result.TimedOut)
+        {
+            _localUserError = "PowerShell 创建账户超时（疑似被安全软件拦截或未以管理员身份运行）：" + result.Output;
+            _settings.Logger.Error(_localUserError);
             return false;
         }
 
-        var password = PasswordHasher.GenerateTemporaryPassword(24) + "aA1!";
-        var result = await ShellRunner.RunAsync(
-                "net.exe",
-                new[]
-                {
-                    "user", userName, password, "/add",
-                    "/fullname:LanGit SSH", "/comment:LanGit SSH account",
-                    "/passwordchg:no", "/expires:never",
-                },
-                15000,
-                cancellationToken)
-            .ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
-            throw new InvalidOperationException(result.Output);
+            _localUserError = result.Output;
+            _settings.Logger.Error("创建本地账户失败（退出码 " + result.ExitCode + "）：" + result.Output);
+            return false;
         }
 
+        // 新建账户默认属于 Users 组，不授予管理员权限。
         return true;
+    }
+
+    /// <summary>
+    /// 执行带账户名（可选密码）环境变量的 PowerShell 脚本。
+    /// 账户名与密码走环境变量，避免命令行转义问题与凭据泄漏到日志。
+    /// </summary>
+    private Task<ShellResult> RunPowerShellWithUserAsync(
+        string script,
+        string userName,
+        int timeoutMs,
+        CancellationToken cancellationToken,
+        string? password = null)
+    {
+        var arguments = new List<string>
+        {
+            "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script,
+        };
+        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["LANGIT_SSH_USER"] = userName,
+        };
+        if (!string.IsNullOrEmpty(password))
+        {
+            environment["LANGIT_SSH_PASSWORD"] = password;
+        }
+
+        return ShellRunner.RunDetailedAsync(
+            "powershell.exe",
+            arguments,
+            timeoutMs,
+            cancellationToken,
+            environment);
     }
 
     /// <summary>创建 lanssh 的用户目录、.ssh 与可写的 Temp。</summary>
@@ -351,6 +513,10 @@ public sealed class SshConfigService
             installDir,
             "/grant",
             userName + ":(OI)(CI)RX");
+
+        // 程序日志现在位于 exe 同级的 logs，可能含敏感信息；
+        // 安装目录上的 RX 授权会随继承落到 logs，必须显式收回，只留管理员与 SYSTEM。
+        ApplyDirectoryAcl(Path.Combine(installDir, "logs"), admin, system);
 
         // 开发期 Agent 可能位于项目构建目录，需同样授予 lanssh 读取与执行权限。
         var agentPath = AgentLocator.FindExecutable();
@@ -505,6 +671,10 @@ public sealed class SshConfigService
         }
     }
 
+    /// <summary>
+    /// 执行 icacls。失败必须抛出，否则“目录 ACL 已应用”这类日志会成为假成功——
+    /// 账户不存在时 icacls 必然失败，静默吞掉会让排障方向完全偏离。
+    /// </summary>
     private void RunIcacls(string path, params string[] arguments)
     {
         var startInfo = new ProcessStartInfo
@@ -522,11 +692,33 @@ public sealed class SshConfigService
         }
 
         using var process = Process.Start(startInfo);
-        process?.WaitForExit(8000);
-        if (process is not null && process.ExitCode != 0)
+        if (process is null)
         {
-            var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-            _settings.Logger.Warn($"icacls 失败 {path}：{output.Trim()}");
+            throw new InvalidOperationException("无法启动 icacls.exe。");
+        }
+
+        var outputTask = process.StandardOutput.ReadToEndAsync();
+        var errorTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(8000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // 进程可能已退出。
+            }
+
+            throw new InvalidOperationException($"icacls 超时（8 秒），路径：{path}");
+        }
+
+        var output = (outputTask.GetAwaiter().GetResult() + errorTask.GetAwaiter().GetResult()).Trim();
+        if (process.ExitCode != 0)
+        {
+            _settings.Logger.Warn($"icacls 失败 {path}：{output}");
+            throw new InvalidOperationException(
+                $"icacls 失败（退出码 {process.ExitCode}），路径：{path}；输出：{output}");
         }
     }
 }

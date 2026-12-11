@@ -1,48 +1,139 @@
 <Window x:Class="LanGit.Server.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:LanGit.Server.Views"
+        xmlns:ui="clr-namespace:LanGit.Ui.Theming;assembly=LanGit.Ui"
         Title="LanGit 服务器管理"
-        Height="780"
-        Width="1220"
-        MinHeight="620"
-        MinWidth="960"
+        Height="820"
+        Width="1280"
+        MinHeight="640"
+        MinWidth="1000"
+        Background="{DynamicResource BgRoot}"
         WindowStartupLocation="CenterScreen"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal"
         Loaded="Window_Loaded"
         Closing="Window_Closing">
-    <DockPanel>
-        <Border DockPanel.Dock="Top" Background="#1F2937" Padding="16,10">
-            <DockPanel>
-                <TextBlock Text="LanGit 服务器"
-                           Foreground="White"
-                           FontSize="18"
-                           FontWeight="SemiBold"
-                           VerticalAlignment="Center" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <TextBlock x:Name="ApiStatusText"
-                               Text="API：启动中"
-                               Foreground="#93C5FD"
-                               VerticalAlignment="Center"
-                               Margin="0,0,16,0" />
-                    <Button Content="启动 / 停止 API" Click="RestartApi_Click" Padding="10,4" />
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="244" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- 左侧导航栏 -->
+        <Border Background="{DynamicResource BgSurface}"
+                BorderBrush="{DynamicResource BorderSoft}"
+                BorderThickness="0,0,1,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <StackPanel Margin="16,16,16,12">
+                    <StackPanel Orientation="Horizontal">
+                        <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentGradient}">
+                            <TextBlock Text="L" Foreground="{DynamicResource OnAccent}" FontSize="15" FontWeight="Bold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="LanGit 服务器" FontSize="13" FontWeight="SemiBold" />
+                            <TextBlock Text="管理控制台" Style="{StaticResource CaptionText}" />
+                        </StackPanel>
+                    </StackPanel>
                 </StackPanel>
-            </DockPanel>
+
+                <ListBox x:Name="NavList" Grid.Row="1" Style="{StaticResource SidebarList}"
+                         Margin="10,0,10,0" SelectionChanged="Nav_SelectionChanged">
+                    <ListBoxItem Tag="dashboard" Style="{StaticResource NavItem}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconDashboard}" Width="14" Height="14"
+                                  />
+                            <TextBlock Text="仪表盘" Style="{StaticResource NavLabel}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="repos" Style="{StaticResource NavItem}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconRepo}" Width="14" Height="14"
+                                  />
+                            <TextBlock Text="仓库" Style="{StaticResource NavLabel}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="users" Style="{StaticResource NavItem}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconUsers}" Width="14" Height="14"
+                                  />
+                            <TextBlock Text="用户" Style="{StaticResource NavLabel}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="audit" Style="{StaticResource NavItem}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconAudit}" Width="14" Height="14"
+                                  />
+                            <TextBlock Text="审计" Style="{StaticResource NavLabel}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="guide" Style="{StaticResource NavItem}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconCloud}" Width="14" Height="14"
+                                  />
+                            <TextBlock Text="客户端接入" Style="{StaticResource NavLabel}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                    <ListBoxItem Tag="settings" Style="{StaticResource NavItem}">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconSettings}" Width="14" Height="14"
+                                  />
+                            <TextBlock Text="设置" Style="{StaticResource NavLabel}" />
+                        </StackPanel>
+                    </ListBoxItem>
+                </ListBox>
+
+                <!-- 底部 API 状态 -->
+                <Border Grid.Row="2" Background="{DynamicResource BgElevated}"
+                        BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,1,0,0"
+                        Padding="14,10" Margin="0">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="ApiStatusDot" Width="7" Height="7" Fill="{DynamicResource Warning}"
+                                     VerticalAlignment="Center" Margin="0,0,7,0" />
+                            <TextBlock x:Name="ApiStatusText" Text="API：启动中" Style="{StaticResource MutedText}" />
+                        </StackPanel>
+                        <Button Content="启动 / 停止 API" Style="{StaticResource GhostButton}"
+                                HorizontalAlignment="Left" Margin="0,8,0,0" Click="RestartApi_Click" />
+                    </StackPanel>
+                </Border>
+            </Grid>
         </Border>
 
-        <ListBox x:Name="NavList"
-                 DockPanel.Dock="Left"
-                 Width="180"
-                 BorderThickness="0"
-                 Background="#F3F4F6"
-                 SelectionChanged="Nav_SelectionChanged">
-            <ListBoxItem Content="仪表盘" Tag="dashboard" Padding="18,12" />
-            <ListBoxItem Content="仓库" Tag="repos" Padding="18,12" />
-            <ListBoxItem Content="用户" Tag="users" Padding="18,12" />
-            <ListBoxItem Content="审计" Tag="audit" Padding="18,12" />
-            <ListBoxItem Content="设置" Tag="settings" Padding="18,12" />
-        </ListBox>
+        <!-- 右侧内容 -->
+        <Grid Grid.Column="1" Background="{DynamicResource BgRoot}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
 
-        <Grid Margin="16">
-            <ContentControl x:Name="PageHost" />
+            <Border Background="{DynamicResource BgSurface}"
+                    BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1"
+                    Padding="20,0" Height="52">
+                <DockPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Right">
+                        <ui:ThemeToggleButton Changed="ThemeToggle_Changed" Margin="0,0,6,0" />
+                        <Button Style="{StaticResource IconButton}" Click="OpenDataDir_Click" ToolTip="打开数据目录">
+                            <Path Style="{StaticResource NavIcon}" Data="{StaticResource IconFolder}" Width="14" Height="14" />
+                        </Button>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="PageTitleText" Text="仪表盘" FontSize="14.5" FontWeight="SemiBold" />
+                        <TextBlock x:Name="PageSubtitleText" Style="{StaticResource CaptionText}" Text="服务端运行概览" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0">
+                <ContentControl x:Name="PageHost" Margin="20,16,20,20" />
+            </ScrollViewer>
         </Grid>
-    </DockPanel>
+    </Grid>
 </Window>

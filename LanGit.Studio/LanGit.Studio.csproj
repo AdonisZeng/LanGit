@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LanGit.Shared\LanGit.Shared.csproj" />
+    <ProjectReference Include="..\LanGit.Ui\LanGit.Ui.csproj" />
     <PackageReference Include="LibGit2Sharp" Version="0.32.0" />
   </ItemGroup>
 

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using LanGit.Shared.Diagnostics;
 
 namespace LanGit.Studio.Services;
 
@@ -314,6 +315,8 @@ public sealed partial class GitCli
         }
 
         var output = new StringBuilder();
+        // 只记录子命令与目标目录；不含凭据（私钥路径由环境变量注入，不写入日志）。
+        AppLog.Info("执行 git " + string.Join(' ', arguments) + "（目录：" + (workingDirectory ?? "默认") + "）");
         using var process = new Process { StartInfo = startInfo };
         try
         {
@@ -321,6 +324,7 @@ public sealed partial class GitCli
         }
         catch (Win32Exception ex)
         {
+            AppLog.Error("启动 git.exe 失败。", ex);
             throw new GitOperationException("启动 git.exe 失败：" + ex.Message);
         }
 
@@ -342,14 +346,20 @@ public sealed partial class GitCli
                 // 进程可能已经退出。
             }
 
+            AppLog.Warn("git 操作已取消：" + string.Join(' ', arguments));
             throw;
         }
 
         await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
         if (process.ExitCode != 0)
         {
+            AppLog.Error(
+                "git 失败（退出码 " + process.ExitCode + "）："
+                + string.Join(' ', arguments) + Environment.NewLine + output);
             throw new GitOperationException(Translate(output.ToString()));
         }
+
+        AppLog.Info("git 成功：" + string.Join(' ', arguments));
     }
 
     /// <summary>逐行读取输出并上报百分比进度。</summary>

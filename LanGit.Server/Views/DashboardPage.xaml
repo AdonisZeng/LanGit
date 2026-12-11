@@ -3,82 +3,120 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel>
-            <DockPanel>
-                <TextBlock Text="仪表盘" Style="{StaticResource PageTitle}" />
-                <Button Content="刷新" HorizontalAlignment="Right" Click="Refresh_Click" />
-            </DockPanel>
-
-            <UniformGrid Columns="3" Margin="0,0,0,8">
-                <Border Style="{StaticResource Card}">
+            <UniformGrid Columns="3" Margin="0,0,0,10">
+                <Border Style="{StaticResource Card}" Margin="0,0,10,0">
                     <StackPanel>
-                        <TextBlock Text="REST API" Foreground="#6B7280" />
-                        <TextBlock x:Name="ApiValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                        <TextBlock Text="REST API" Style="{StaticResource CaptionText}" />
+                        <TextBlock x:Name="ApiValueText" FontSize="20" FontWeight="SemiBold" Text="-" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="SSH 服务" Style="{StaticResource CaptionText}" />
+                        <TextBlock x:Name="SshValueText" FontSize="20" FontWeight="SemiBold" Text="-" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="SSH 服务" Foreground="#6B7280" />
-                        <TextBlock x:Name="SshValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Card}">
-                    <StackPanel>
-                        <TextBlock Text="仓库数量" Foreground="#6B7280" />
-                        <TextBlock x:Name="RepoValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                        <TextBlock Text="仓库数量" Style="{StaticResource CaptionText}" />
+                        <TextBlock x:Name="RepoValueText" FontSize="20" FontWeight="SemiBold" Text="-" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
             </UniformGrid>
 
-            <UniformGrid Columns="3" Margin="0,0,0,16">
-                <Border Style="{StaticResource Card}">
+            <UniformGrid Columns="3" Margin="0,0,0,14">
+                <Border Style="{StaticResource Card}" Margin="0,0,10,0">
                     <StackPanel>
-                        <TextBlock Text="用户数量" Foreground="#6B7280" />
-                        <TextBlock x:Name="UserValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                        <TextBlock Text="用户数量" Style="{StaticResource CaptionText}" />
+                        <TextBlock x:Name="UserValueText" FontSize="20" FontWeight="SemiBold" Text="-" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,10,0">
+                    <StackPanel>
+                        <TextBlock Text="今日推送（按 PushId 去重）" Style="{StaticResource CaptionText}" />
+                        <TextBlock x:Name="PushValueText" FontSize="20" FontWeight="SemiBold" Text="-" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="今日推送（按 PushId 去重）" Foreground="#6B7280" />
-                        <TextBlock x:Name="PushValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource Card}">
-                    <StackPanel>
-                        <TextBlock Text="磁盘剩余" Foreground="#6B7280" />
-                        <TextBlock x:Name="DiskValueText" FontSize="20" FontWeight="SemiBold" Text="-" />
+                        <TextBlock Text="磁盘剩余" Style="{StaticResource CaptionText}" />
+                        <TextBlock x:Name="DiskValueText" FontSize="20" FontWeight="SemiBold" Text="-" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
             </UniformGrid>
 
-            <GroupBox Header="健康检查" Padding="10" Margin="0,0,0,16">
-                <TextBlock x:Name="HealthText" TextWrapping="Wrap" Text="尚未检查。" />
-            </GroupBox>
+            <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="客户端怎么连（复制给同事）" Style="{StaticResource SectionHeader}" Margin="0,0,0,10" />
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="复制地址"
+                                Click="CopyClientAddress_Click" Margin="8,0,0,0" />
+                        <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="打开接入指引"
+                                Click="OpenGuide_Click" />
+                        <TextBox x:Name="ClientAddressBox" IsReadOnly="True" FontFamily="{StaticResource MonoFont}" />
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                               Text="这就是客户端登录页“服务器地址”一栏要填的内容；用户名用“用户”页里的 LanGit 账号，密码由该账号提供。SSH 端口只在克隆地址中使用，不填在这里。" />
+                </StackPanel>
+            </Border>
 
-            <TextBlock Text="最近审计" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4" />
-            <DataGrid x:Name="RecentAuditGrid" Height="260">
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="时间" Width="150"
-                                        Binding="{Binding OccurredAt, Converter={StaticResource UtcToLocal}}" />
-                    <DataGridTextColumn Header="动作" Width="120" Binding="{Binding Action}" />
-                    <DataGridTextColumn Header="结果" Width="80" Binding="{Binding Result}" />
-                    <DataGridTextColumn Header="用户" Width="110" Binding="{Binding UserName}" />
-                    <DataGridTextColumn Header="仓库" Width="120" Binding="{Binding RepositoryName}" />
-                    <DataGridTextColumn Header="Ref" Width="160" Binding="{Binding RefName}" />
-                    <DataGridTextColumn Header="原因" Width="*" Binding="{Binding Reason}" />
-                </DataGrid.Columns>
-            </DataGrid>
+            <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="健康检查" Style="{StaticResource SectionHeader}" Margin="0,0,0,8" />
+                    <TextBlock x:Name="HealthText" TextWrapping="Wrap" Text="尚未检查。"
+                               Foreground="{DynamicResource TextSecondary}" />
+                </StackPanel>
+            </Border>
 
-            <DockPanel Margin="0,16,0,4">
-                <TextBlock Text="服务端日志尾部" FontSize="16" FontWeight="SemiBold" />
-                <Button Content="打开日志目录" HorizontalAlignment="Right" Click="OpenLogs_Click" />
-            </DockPanel>
-            <TextBox x:Name="LogTailBox"
-                     Height="180"
-                     IsReadOnly="True"
-                     FontFamily="Consolas"
-                     TextWrapping="NoWrap"
-                     VerticalScrollBarVisibility="Auto"
-                     HorizontalScrollBarVisibility="Auto" />
+            <Border Style="{StaticResource Card}" Margin="0,0,0,12" Padding="0" ClipToBounds="True">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="260" />
+                    </Grid.RowDefinitions>
+                    <Border Background="{DynamicResource BgElevated}" Padding="14,9"
+                            BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1">
+                        <TextBlock Text="最近审计" Style="{StaticResource SectionHeader}" />
+                    </Border>
+                    <DataGrid x:Name="RecentAuditGrid" Grid.Row="1" Margin="0">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="时间" Width="150"
+                                                Binding="{Binding OccurredAt, Converter={StaticResource UtcToLocal}}" />
+                            <DataGridTextColumn Header="动作" Width="120" Binding="{Binding Action}" />
+                            <DataGridTextColumn Header="结果" Width="80" Binding="{Binding Result}" />
+                            <DataGridTextColumn Header="用户" Width="110" Binding="{Binding UserName}" />
+                            <DataGridTextColumn Header="仓库" Width="120" Binding="{Binding RepositoryName}" />
+                            <DataGridTextColumn Header="Ref" Width="160" Binding="{Binding RefName}" />
+                            <DataGridTextColumn Header="原因" Width="*" Binding="{Binding Reason}" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </Border>
+
+            <Border Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="180" />
+                    </Grid.RowDefinitions>
+                    <Border Background="{DynamicResource BgElevated}" Padding="14,9"
+                            BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="打开日志目录"
+                                    Click="OpenLogs_Click" />
+                            <TextBlock Text="本次运行日志" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
+                    <TextBox x:Name="LogTailBox" Grid.Row="1"
+                             IsReadOnly="True"
+                             FontFamily="{StaticResource MonoFont}"
+                             TextWrapping="NoWrap"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Auto" />
+                </Grid>
+            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

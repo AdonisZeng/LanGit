@@ -1,9 +1,11 @@
 ﻿; LanGit 安装程序脚本（Inno Setup 6）。
 ; 在“选择组件”页可安装服务器端、客户端或两者。
 ; 编译入口：installer\build.ps1；直接编译前需先生成 ..\dist 下的发布产物。
+; 运行日志写入 {app}\logs（Server/Studio 每次启动新建 .txt，超过 7 天自动清理）。
+; 该目录不随卸载删除，便于升级后回溯上一次运行的问题。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 
 #define MyAppName "LanGit"
@@ -47,6 +49,10 @@ Name: "client"; Description: "LanGit 客户端（Studio，开发者使用）"; T
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
 
+[Dirs]
+; 程序目录下的 logs 需要在提权上下文创建，保证首次运行即可写。
+Name: "{app}\logs"; Permissions: users-modify; Flags: uninsneveruninstall
+
 [Files]
 Source: "..\dist\LanGit-Server\LanGit.Server.exe"; DestDir: "{app}"; Components: server; Flags: ignoreversion
 Source: "..\dist\LanGit-Server\LanGit.Agent.exe"; DestDir: "{app}"; Components: server; Flags: ignoreversion
@@ -67,10 +73,13 @@ Filename: "{app}\LanGit.Studio.exe"; Description: "启动 LanGit 客户端"; Com
 function InitializeUninstall(): Boolean;
 var
   DataDir: String;
+  LogDir: String;
 begin
   DataDir := ExpandConstant('{commonappdata}') + '\LanGit';
+  LogDir := ExpandConstant('{app}') + '\logs';
   Result := True;
-  if MsgBox('卸载只删除程序文件，不会删除仓库、配置和审计数据（' + DataDir + '）。' + #13#10 + #13#10 + '是否继续卸载？', mbConfirmation, MB_YESNO) = IDNO then
+  if MsgBox('卸载只删除程序文件，不会删除仓库、配置和审计数据（' + DataDir + '）。' + #13#10 +
+           '程序运行日志目录（' + LogDir + '）也会保留。' + #13#10 + #13#10 + '是否继续卸载？', mbConfirmation, MB_YESNO) = IDNO then
   begin
     Result := False;
   end;

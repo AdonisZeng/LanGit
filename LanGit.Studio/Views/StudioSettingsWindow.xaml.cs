@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using LanGit.Shared.Diagnostics;
 using LanGit.Shared.Updates;
 using LanGit.Studio.Services;
 using Microsoft.Win32;
@@ -26,6 +27,27 @@ public partial class StudioSettingsWindow : Window
         PublicKeyBox.Text = _config.SshPublicKeyPath;
         KnownHostsBox.Text = App.ConfigService.KnownHostsPath;
         CurrentVersionText.Text = $"当前版本：{AppVersion.Current}";
+        LogPathText.Text = string.IsNullOrWhiteSpace(AppLog.CurrentFile)
+            ? "日志尚未初始化。"
+            : "当前日志文件：" + AppLog.CurrentFile;
+    }
+
+    /// <summary>打开日志目录（exe 同级的 logs）。</summary>
+    private void OpenLogs_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var directory = string.IsNullOrWhiteSpace(AppLog.Directory)
+                ? Path.Combine(AppContext.BaseDirectory, AppLog.FolderName)
+                : AppLog.Directory;
+            Directory.CreateDirectory(directory);
+            Process.Start("explorer.exe", directory);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("打开日志目录失败。", ex);
+            MessageBox.Show("打开日志目录失败：" + ex.Message, "设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     /// <summary>确认后的配置副本。</summary>

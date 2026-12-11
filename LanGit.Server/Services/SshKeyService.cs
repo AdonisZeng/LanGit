@@ -347,15 +347,18 @@ public sealed class SshKeyService
         var user = _settings.Config.SshUser;
         try
         {
+            // 先设属主再收紧 ACL：/inheritance:r 之后父目录的属主继承不再生效，
+            // 顺序颠倒会让文件属主停留在管理员身上，sshd StrictModes 可能拒绝该公钥。
+            RunIcacls(file, "/setowner", user);
             RunIcacls(directory, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
                 "*S-1-5-18:(OI)(CI)F", user + ":(OI)(CI)RX");
-            RunIcacls(file, "/setowner", user);
             RunIcacls(file, "/inheritance:r", "/grant:r", "*S-1-5-32-544:F",
                 "*S-1-5-18:F", user + ":R");
         }
         catch (Exception ex)
         {
-            _settings.Logger.Warn("设置 authorized_keys ACL 失败：" + ex.Message);
+            _settings.Logger.Error("设置 authorized_keys ACL 失败：" + ex.Message);
+            throw;
         }
     }
 

@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using LanGit.Shared;
+using LanGit.Shared.Diagnostics;
 
 namespace LanGit.Studio.Services;
 
@@ -151,6 +152,62 @@ public sealed class ApiClient : IDisposable
             cancellationToken);
     }
 
+    /// <summary>读取仓库成员列表（需要管理员权限）。</summary>
+    public Task<List<RepoMemberDto>> GetMembersAsync(int repoId, CancellationToken cancellationToken = default)
+    {
+        return SendAsync<List<RepoMemberDto>>(
+            new HttpRequestMessage(HttpMethod.Get, $"api/repos/{repoId}/members"),
+            cancellationToken);
+    }
+
+    /// <summary>读取仓库保护分支（需要管理员权限）。</summary>
+    public Task<List<ProtectedBranchDto>> GetProtectionAsync(int repoId, CancellationToken cancellationToken = default)
+    {
+        return SendAsync<List<ProtectedBranchDto>>(
+            new HttpRequestMessage(HttpMethod.Get, $"api/repos/{repoId}/protection"),
+            cancellationToken);
+    }
+
+    /// <summary>读取仓库详情。</summary>
+    public Task<RepositoryDto> GetRepositoryAsync(int repoId, CancellationToken cancellationToken = default)
+    {
+        return SendAsync<RepositoryDto>(
+            new HttpRequestMessage(HttpMethod.Get, $"api/repos/{repoId}"),
+            cancellationToken);
+    }
+
+    /// <summary>分页查询审计（需要管理员权限）。</summary>
+    public Task<PagedResult<AuditEntryDto>> GetAuditAsync(
+        int page = 1,
+        int pageSize = LanGitConstants.DefaultPageSize,
+        int? repoId = null,
+        string? result = null,
+        CancellationToken cancellationToken = default)
+    {
+        var query = $"?page={page}&pageSize={pageSize}";
+        if (repoId is int id)
+        {
+            query += "&repoId=" + id;
+        }
+
+        if (!string.IsNullOrWhiteSpace(result))
+        {
+            query += "&result=" + Uri.EscapeDataString(result);
+        }
+
+        return SendAsync<PagedResult<AuditEntryDto>>(
+            new HttpRequestMessage(HttpMethod.Get, "api/audit" + query),
+            cancellationToken);
+    }
+
+    /// <summary>服务器健康检查（需要管理员权限）。</summary>
+    public Task<HealthDto> GetHealthAsync(CancellationToken cancellationToken = default)
+    {
+        return SendAsync<HealthDto>(
+            new HttpRequestMessage(HttpMethod.Get, "api/system/health"),
+            cancellationToken);
+    }
+
     /// <summary>释放 HTTP 连接。</summary>
     public void Dispose()
     {
@@ -164,11 +221,28 @@ public sealed class ApiClient : IDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         }
 
-        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        // 只记录方法、路径与结果码；不记录 Authorization 头与请求体，避免 Token 落盘。
+        var target = request.RequestUri?.ToString() ?? "?";
+        AppLog.Debug("请求 " + request.Method + " " + target);
+        HttpResponseMessage response;
+        try
+        {
+            response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("请求失败 " + request.Method + " " + target, ex);
+            throw;
+        }
+
+        using var scope = response;
         if (!response.IsSuccessStatusCode)
         {
+            AppLog.Warn("请求返回 " + (int)response.StatusCode + " " + request.Method + " " + target);
             await ThrowFromResponseAsync(response).ConfigureAwait(false);
         }
+
+        AppLog.Debug("请求成功 " + (int)response.StatusCode + " " + request.Method + " " + target);
 
         var data = await response.Content
             .ReadFromJsonAsync<T>(cancellationToken: cancellationToken)

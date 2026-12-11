@@ -141,7 +141,9 @@ public sealed record SystemInfoDto(
     int ApiVersion,
     string MinClientVersion,
     int SshPort,
-    string SshUser);
+    string SshUser,
+    bool SshConfigured = true,
+    string? LogDirectory = null);
 
 /// <summary>
 /// 健康检查结果。供管理端仪表盘与 /api/system/health 共用。
@@ -152,7 +154,8 @@ public sealed record HealthDto(
     bool HooksComplete,
     bool SshdRunning,
     long DiskFreeBytes,
-    string? Detail);
+    string? Detail,
+    bool SshAccountPresent = true);
 
 /// <summary>
 /// ProblemDetails 的扩展载荷，用于在 HTTP 错误中携带稳定错误码。

@@ -8,38 +8,37 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <DockPanel>
-            <TextBlock Text="仓库" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
+        <DockPanel Margin="0,0,0,12">
+            <TextBlock Text="仓库" Style="{StaticResource PageTitle}" VerticalAlignment="Center" Margin="0" />
             <WrapPanel HorizontalAlignment="Right" VerticalAlignment="Center">
-                <Button Content="刷新" Click="Refresh_Click" />
-                <Button Content="创建仓库" Click="Create_Click" />
-                <Button Content="删除" Click="Delete_Click" />
-                <Button Content="立即维护" Click="Maintenance_Click" />
-                <Button Content="成员" Click="Members_Click" />
-                <Button Content="保护分支" Click="Protection_Click" />
-                <Button Content="打开目录" Click="OpenDirectory_Click" />
-                <Button Content="复制克隆地址" Click="CopyCloneUrl_Click" />
+                <Button Style="{StaticResource GhostButton}" Content="刷新" Click="Refresh_Click" />
+                <Button Style="{StaticResource PrimaryButton}" Content="创建仓库" Click="Create_Click" Margin="2,0,0,0" />
+                <Button Style="{StaticResource GhostButton}" Content="成员" Click="Members_Click" Margin="8,0,0,0" />
+                <Button Style="{StaticResource GhostButton}" Content="保护分支" Click="Protection_Click" />
+                <Button Style="{StaticResource GhostButton}" Content="立即维护" Click="Maintenance_Click" />
+                <Button Style="{StaticResource GhostButton}" Content="复制克隆地址" Click="CopyCloneUrl_Click" />
+                <Button Style="{StaticResource GhostButton}" Content="打开目录" Click="OpenDirectory_Click" />
+                <Button Style="{StaticResource DangerButton}" Content="删除" Click="Delete_Click" Margin="8,0,0,0" />
             </WrapPanel>
         </DockPanel>
 
-        <DataGrid x:Name="RepoGrid" Grid.Row="1">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="名称" Width="150" Binding="{Binding Name}" />
-                <DataGridTextColumn Header="默认分支" Width="100" Binding="{Binding DefaultBranch}" />
-                <DataGridTextColumn Header="状态" Width="100" Binding="{Binding State}" />
-                <DataGridTextColumn Header="大小" Width="100"
-                                    Binding="{Binding SizeBytes, Converter={StaticResource BytesToSize}}" />
-                <DataGridTextColumn Header="最后提交" Width="170"
-                                    Binding="{Binding LastCommitAt, Converter={StaticResource UtcToLocal}}" />
-                <DataGridTextColumn Header="描述" Width="160" Binding="{Binding Description}" />
-                <DataGridTextColumn Header="克隆地址" Width="*" Binding="{Binding CloneUrl}" />
-            </DataGrid.Columns>
-        </DataGrid>
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+            <DataGrid x:Name="RepoGrid" Margin="0">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="名称" Width="150" Binding="{Binding Name}" />
+                    <DataGridTextColumn Header="默认分支" Width="100" Binding="{Binding DefaultBranch}" />
+                    <DataGridTextColumn Header="状态" Width="100" Binding="{Binding State}" />
+                    <DataGridTextColumn Header="大小" Width="100"
+                                        Binding="{Binding SizeBytes, Converter={StaticResource BytesToSize}}" />
+                    <DataGridTextColumn Header="最后提交" Width="170"
+                                        Binding="{Binding LastCommitAt, Converter={StaticResource UtcToLocal}}" />
+                    <DataGridTextColumn Header="描述" Width="160" Binding="{Binding Description}" />
+                    <DataGridTextColumn Header="克隆地址" Width="*" Binding="{Binding CloneUrl}" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
 
-        <TextBlock x:Name="StatusText"
-                   Grid.Row="2"
-                   Margin="0,10,0,0"
-                   Foreground="#2563EB"
-                   TextWrapping="Wrap" />
+        <TextBlock x:Name="StatusText" Grid.Row="2" Margin="0,10,0,0"
+                   Foreground="{DynamicResource Info}" TextWrapping="Wrap" />
     </Grid>
 </UserControl>

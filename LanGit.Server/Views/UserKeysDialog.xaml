@@ -12,8 +12,9 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <TextBlock x:Name="HeaderText" FontSize="18" FontWeight="SemiBold" />
-        <DataGrid x:Name="KeyGrid" Grid.Row="1">
+        <TextBlock x:Name="HeaderText" Style="{StaticResource TitleText}" Margin="0,0,0,12" />
+        <Border Grid.Row="1" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+        <DataGrid x:Name="KeyGrid" Margin="0">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="标题" Width="150" Binding="{Binding Title}" />
                 <DataGridTextColumn Header="指纹" Width="260" Binding="{Binding Fingerprint}" />
@@ -25,15 +26,16 @@
                                     Binding="{Binding LastUsedAt, Converter={StaticResource UtcToLocal}}" />
             </DataGrid.Columns>
         </DataGrid>
+        </Border>
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0">
-            <Button Content="吊销选中公钥" Click="Revoke_Click" />
+            <Button Style="{StaticResource DangerButton}" Content="吊销选中公钥" Click="Revoke_Click" />
             <TextBlock Text="吊销为软删除，指纹永久占位，用户不能重新启用。"
-                       Foreground="#6B7280"
-                       VerticalAlignment="Center" />
+                       Style="{StaticResource CaptionText}"
+                       VerticalAlignment="Center" Margin="8,0,0,0" />
         </StackPanel>
         <DockPanel Grid.Row="3" Margin="0,12,0,0">
-            <TextBlock x:Name="StatusText" Foreground="#2563EB" VerticalAlignment="Center" />
-            <Button Content="关闭" HorizontalAlignment="Right" Click="Close_Click" />
+            <TextBlock x:Name="StatusText" Foreground="{DynamicResource Info}" VerticalAlignment="Center" />
+            <Button Style="{StaticResource GhostButton}" Content="关闭" HorizontalAlignment="Right" Click="Close_Click" />
         </DockPanel>
     </Grid>
 </Window>

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using LanGit.Core.Paths;
 using LanGit.Server.Data;
 using LanGit.Server.Services;
+using LanGit.Shared.Diagnostics;
 using LanGit.Shared.Updates;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,6 +44,35 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
         SshUserBox.Text = config.SshUser;
         GitPathBox.Text = config.GitPath;
         AutoStartCheck.IsChecked = config.AutoStart;
+        LogDirectoryText.Text = string.IsNullOrWhiteSpace(AppLog.Directory)
+            ? "日志目录尚未初始化。"
+            : "当前日志文件：" + AppLog.CurrentFile;
+        ClientAddressBox.Text = ClientGuideBuilder.PrimaryAddress(
+            ClientGuideBuilder.LanAddresses(),
+            Environment.MachineName) + ":" + config.ApiPort;
+    }
+
+    /// <summary>复制客户端应填写的服务器地址。</summary>
+    private void CopyClientAddress_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(ClientAddressBox.Text);
+            StatusText.Text = "服务器地址已复制：" + ClientAddressBox.Text;
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "复制失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>跳到客户端接入指引页。</summary>
+    private async void OpenGuide_Click(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is MainWindow window)
+        {
+            await window.ShowPageAsync("guide");
+        }
     }
 
     /// <summary>保存非敏感配置。</summary>
@@ -67,6 +97,8 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
                 throw new InvalidOperationException("绑定地址与 SSH 账户不能为空。");
             }
 
+            var localOnly = ClientGuideBuilder.IsLocalOnly(bind);
+
             var config = App.Settings.Config;
             config.ApiPort = apiPort;
             config.ApiBindAddress = bind;
@@ -75,7 +107,12 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
             config.GitPath = GitPathBox.Text.Trim();
             await App.Settings.SaveConfigAsync().ConfigureAwait(true);
             StatusText.Text = "配置已保存。API 端口/绑定地址的修改需要重启程序生效。";
-            DetailText.Text = string.Empty;
+            DetailText.Text = localOnly
+                ? $"当前绑定地址 {bind} 只监听本机，局域网里的客户端连不上；需要对外提供服务时请改为 0.0.0.0。"
+                : string.Empty;
+            ClientAddressBox.Text = ClientGuideBuilder.PrimaryAddress(
+                ClientGuideBuilder.LanAddresses(),
+                Environment.MachineName) + ":" + apiPort;
         }
         catch (Exception ex)
         {
@@ -129,6 +166,15 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
     private void OpenHooks_Click(object sender, RoutedEventArgs e)
     {
         OpenDirectory(App.Settings.Paths.HooksDir);
+    }
+
+    /// <summary>打开日志目录（exe 同级的 logs）。</summary>
+    private void OpenLogs_Click(object sender, RoutedEventArgs e)
+    {
+        var directory = string.IsNullOrWhiteSpace(AppLog.Directory)
+            ? App.Settings.Paths.LogsDir
+            : AppLog.Directory;
+        OpenDirectory(directory);
     }
 
     /// <summary>重新生成 JWT 密钥。</summary>

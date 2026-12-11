@@ -3,12 +3,22 @@ using System.Windows;
 using System.Windows.Controls;
 using LanGit.Shared;
 using LanGit.Studio.Services;
+using LanGit.Ui.Theming;
 using Microsoft.Win32;
 
 namespace LanGit.Studio.Views;
 
+/// <summary>右侧栏用到的本地仓库路径条目。</summary>
+public sealed record LocalRepoItem(string Name, string Folder, string Path);
+
+/// <summary>右侧栏用到的本地分支条目。</summary>
+public sealed record BranchItem(string Name, bool IsCurrent, string AheadText, string BehindText);
+
+/// <summary>审计条目在界面上的短描述。</summary>
+public sealed record AuditItem(string ActionText, string Detail);
+
 /// <summary>
-/// 工作区：服务器仓库列表、本地仓库、工作区变更、提交历史、拉取与推送。
+/// 工作区：服务器仓库、本地仓库、工作区变更、提交历史、分支与服务器信息。
 /// 网络操作走 git.exe，本地状态与提交历史走 LibGit2Sharp。
 /// </summary>
 public partial class WorkspaceView : UserControl
@@ -21,6 +31,9 @@ public partial class WorkspaceView : UserControl
     private string? _currentPath;
     private string? _prePullHeadSha;
     private bool _wasCleanBeforePull;
+    private bool _isAdmin;
+    private List<ChangeRow> _changes = new();
+    private List<BranchItem> _branches = new();
 
     /// <summary>创建并加载工作区。</summary>
     public WorkspaceView(LoginContext context, StudioConfigService configService)
@@ -29,13 +42,28 @@ public partial class WorkspaceView : UserControl
         _user = context.User;
         _system = context.System;
         _configService = configService;
+        _isAdmin = string.Equals(context.User.Role, "Admin", StringComparison.OrdinalIgnoreCase);
         _gitCli = new GitCli(
             configService.Config.GitPath,
             configService.Config.SshPrivateKeyPath,
             configService.KnownHostsPath);
         InitializeComponent();
-        ServerUserText.Text =
-            $"{context.User.DisplayName}（{context.User.Role}） @ {context.Api.ServerUrl}";
+        ServerUserText.Text = $"{context.User.DisplayName} · {context.User.Role}";
+        InfoServerUrl.Text = context.Api.ServerUrl;
+        InfoServerVersion.Text = context.System.ServerVersion;
+        InfoMinClient.Text = context.System.MinClientVersion;
+        InfoSsh.Text = (context.System.SshConfigured ? "就绪 " : "未就绪 ")
+                       + context.System.SshUser + " : " + context.System.SshPort;
+        if (context.System.SshConfigured)
+        {
+            InfoSsh.Foreground = (System.Windows.Media.Brush)FindResource("Success");
+        }
+        else
+        {
+            InfoSsh.Foreground = (System.Windows.Media.Brush)FindResource("Warning");
+        }
+
+        AuditCard.Visibility = _isAdmin ? Visibility.Visible : Visibility.Collapsed;
         Loaded += async (_, _) => await InitializeAsync();
     }
 
@@ -47,9 +75,18 @@ public partial class WorkspaceView : UserControl
     {
         await LoadServerRepositoriesAsync();
         LoadLocalRepositories();
+        if (_isAdmin)
+        {
+            await LoadAuditAsync();
+        }
+
         if (_configService.Config.LocalRepositories.FirstOrDefault(Directory.Exists) is { } first)
         {
             await OpenRepositoryAsync(first);
+        }
+        else
+        {
+            SetStatus("尚未打开本地仓库。可从左侧服务器仓库克隆，或打开已有目录。", "Info");
         }
     }
 
@@ -58,8 +95,10 @@ public partial class WorkspaceView : UserControl
     {
         try
         {
-            ServerRepoList.ItemsSource = await _api.GetRepositoriesAsync();
-            StatusText.Text = "已加载服务器仓库列表。";
+            var repositories = await _api.GetRepositoriesAsync();
+            ServerRepoList.ItemsSource = repositories;
+            ServerRepoEmpty.Visibility = repositories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            SetStatus("已加载服务器仓库列表。", "Success");
         }
         catch (ApiClientException ex) when (ex.Code == Shared.ApiErrorCodes.AuthTokenExpired)
         {
@@ -68,23 +107,39 @@ public partial class WorkspaceView : UserControl
         }
         catch (Exception ex)
         {
-            StatusText.Text = "加载仓库列表失败：" + ex.Message;
+            SetStatus("加载仓库列表失败：" + ex.Message, "Danger");
         }
     }
 
     /// <summary>刷新本地仓库列表。</summary>
     private void LoadLocalRepositories()
     {
-        var paths = _configService.Config.LocalRepositories
+        var items = _configService.Config.LocalRepositories
             .Where(Directory.Exists)
             .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => new LocalRepoItem(
+                Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar)),
+                ShortenPath(path),
+                path))
             .ToList();
-        LocalRepoList.ItemsSource = paths;
+        LocalRepoList.ItemsSource = items;
         if (_currentPath is not null)
         {
-            LocalRepoList.SelectedItem = paths.FirstOrDefault(
-                x => string.Equals(x, _currentPath, StringComparison.OrdinalIgnoreCase));
+            LocalRepoList.SelectedItem = items.FirstOrDefault(
+                x => string.Equals(x.Path, _currentPath, StringComparison.OrdinalIgnoreCase));
         }
+    }
+
+    /// <summary>把长路径压缩为 父目录\仓库 形式。</summary>
+    private static string ShortenPath(string path)
+    {
+        var parent = Path.GetDirectoryName(path.TrimEnd(Path.DirectorySeparatorChar));
+        if (string.IsNullOrEmpty(parent))
+        {
+            return path;
+        }
+
+        return Path.GetFileName(parent) + " / " + Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
     }
 
     /// <summary>克隆选中仓库。</summary>
@@ -92,7 +147,7 @@ public partial class WorkspaceView : UserControl
     {
         if (ServerRepoList.SelectedItem is not RepositoryDto repo)
         {
-            StatusText.Text = "请先选择服务器仓库。";
+            SetStatus("请先选择服务器仓库。", "Warning");
             return;
         }
 
@@ -122,22 +177,131 @@ public partial class WorkspaceView : UserControl
         try
         {
             var url = BuildCloneUrl(repo);
-            StatusText.Text = "正在克隆 " + repo.Name + "...";
+            SetStatus("正在克隆 " + repo.Name + " ...", "Info");
+            OperationText.Text = "克隆：" + repo.Name;
             Progress.Value = 0;
             var progress = CreateProgress();
             await _gitCli.CloneAsync(url, target, progress);
-            StatusText.Text = "克隆完成。";
+            Progress.Value = 100;
+            OperationText.Text = "克隆完成。";
             await OpenRepositoryAsync(target);
+            SetStatus("克隆完成：" + repo.Name, "Success");
         }
         catch (GitOperationException ex)
         {
             MessageBox.Show(ex.Message, "克隆失败", MessageBoxButton.OK, MessageBoxImage.Error);
-            StatusText.Text = "克隆失败。";
+            SetStatus("克隆失败。", "Danger");
         }
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, "克隆失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    /// <summary>服务器仓库双击直接克隆。</summary>
+    private void ServerRepoList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (ServerRepoList.SelectedItem is RepositoryDto repo)
+        {
+            SelectedRepoHint.Text = repo.Description is { Length: > 0 }
+                ? repo.Description
+                : "默认分支 " + repo.DefaultBranch + " · 状态 " + repo.State;
+            RepoCloneUrlText.Text = "ssh://" + _system.SshUser + "@" + new Uri(_api.ServerUrl).Host
+                                    + ":" + _system.SshPort + "/" + repo.Name + ".git";
+            RepoCloneUrlText.Visibility = Visibility.Visible;
+            _ = LoadRepoDetailsAsync(repo);
+            Clone_Click(sender, e);
+        }
+    }
+
+    /// <summary>加载选中仓库的克隆地址、成员与保护分支。</summary>
+    private async Task LoadRepoDetailsAsync(RepositoryDto repo)
+    {
+        try
+        {
+            var cloneUrl = BuildCloneUrl(repo);
+            RepoCloneUrlText.Text = cloneUrl;
+            RepoCloneUrlText.Visibility = Visibility.Visible;
+            SelectedRepoHint.Text = repo.Description is { Length: > 0 } ? repo.Description : "无描述";
+            RepoAccessHint.Text = "我的权限：" + (repo.MyAccess ?? "管理员（未列出成员关系）")
+                                  + " · 默认分支 " + repo.DefaultBranch;
+        }
+        catch
+        {
+            // 克隆地址由界面本地拼接，失败时不打断操作。
+        }
+
+        if (!_isAdmin)
+        {
+            MemberList.ItemsSource = null;
+            ProtectionList.ItemsSource = null;
+            RepoAccessHint.Text = "成员列表与保护分支需要管理员权限。";
+            return;
+        }
+
+        try
+        {
+            var members = await _api.GetMembersAsync(repo.Id);
+            MemberList.ItemsSource = members;
+            var protection = await _api.GetProtectionAsync(repo.Id);
+            ProtectionList.ItemsSource = protection;
+            RepoAccessHint.Text = $"成员 {members.Count} 人 · 保护分支 {protection.Count} 个";
+        }
+        catch (Exception ex)
+        {
+            RepoAccessHint.Text = "读取成员或保护分支失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>加载最近审计（管理员）。</summary>
+    private async Task LoadAuditAsync()
+    {
+        try
+        {
+            var page = await _api.GetAuditAsync(pageSize: 12);
+            AuditList.ItemsSource = page.Items
+                .Select(entry => new AuditItem(
+                    TranslateAction(entry.Action) + (entry.Result == "Rejected" ? " · 已拒绝" : string.Empty),
+                    (entry.UserName ?? "-") + " · " + (entry.RepositoryName ?? "-")
+                    + " · " + FormatWhen(entry.OccurredAt)))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            AuditList.ItemsSource = new[] { new AuditItem("读取审计失败", ex.Message) };
+        }
+    }
+
+    /// <summary>把审计动作枚举名翻译为中文。</summary>
+    private static string TranslateAction(string action)
+    {
+        return action switch
+        {
+            "Push" => "推送",
+            "RejectedPush" => "推送被拒",
+            "RepoCreate" => "创建仓库",
+            "RepoDelete" => "删除仓库",
+            "MemberChange" => "成员变更",
+            "ProtectionChange" => "保护分支变更",
+            "KeyRevoke" => "吊销公钥",
+            "UserCreate" => "创建用户",
+            "UserUpdate" => "修改用户",
+            "PasswordReset" => "重置密码",
+            _ => action,
+        };
+    }
+
+    /// <summary>把服务端 UTC 时间字符串格式化为本地时间。</summary>
+    private static string FormatWhen(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return "-";
+        }
+
+        return DateTime.TryParse(text, null, System.Globalization.DateTimeStyles.RoundtripKind, out var time)
+            ? time.ToLocalTime().ToString("MM-dd HH:mm")
+            : text;
     }
 
     /// <summary>打开已有本地仓库目录。</summary>
@@ -165,34 +329,40 @@ public partial class WorkspaceView : UserControl
     /// <summary>双击本地仓库打开。</summary>
     private async void LocalRepoList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (LocalRepoList.SelectedItem is string path)
+        if (LocalRepoList.SelectedItem is LocalRepoItem item)
         {
-            await OpenRepositoryAsync(path);
+            await OpenRepositoryAsync(item.Path);
         }
     }
 
     /// <summary>从本地列表移除选中路径（不删除磁盘文件）。</summary>
     private void RemoveLocal_Click(object sender, RoutedEventArgs e)
     {
-        if (LocalRepoList.SelectedItem is not string path)
+        if (LocalRepoList.SelectedItem is not LocalRepoItem item)
         {
             return;
         }
 
         _configService.Config.LocalRepositories.RemoveAll(
-            x => string.Equals(x, path, StringComparison.OrdinalIgnoreCase));
+            x => string.Equals(x, item.Path, StringComparison.OrdinalIgnoreCase));
         _configService.Save();
-        if (string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(_currentPath, item.Path, StringComparison.OrdinalIgnoreCase))
         {
             _currentPath = null;
-            ChangeGrid.ItemsSource = null;
-            HistoryGrid.ItemsSource = null;
-            BranchText.Text = string.Empty;
+            _changes = new List<ChangeRow>();
+            _branches = new List<BranchItem>();
+            RenderChanges();
+            RenderBranches();
+            HistoryList.ItemsSource = null;
+            CurrentRepoName.Text = "未打开仓库";
+            CurrentRepoPath.Text = string.Empty;
+            BranchText.Text = "—";
             AheadBehindText.Text = string.Empty;
             CommitDetailBox.Clear();
         }
 
         LoadLocalRepositories();
+        SetStatus("已从列表移除：" + item.Name, "Info");
     }
 
     /// <summary>打开仓库并刷新数据。</summary>
@@ -214,6 +384,8 @@ public partial class WorkspaceView : UserControl
         _prePullHeadSha = null;
         _wasCleanBeforePull = false;
         LoadLocalRepositories();
+        CurrentRepoName.Text = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+        CurrentRepoPath.Text = path;
         await RefreshRepositoryAsync(fetchRemote: true);
     }
 
@@ -223,7 +395,7 @@ public partial class WorkspaceView : UserControl
         var path = _currentPath;
         if (path is null)
         {
-            StatusText.Text = "尚未选择本地仓库。";
+            SetStatus("尚未选择本地仓库。", "Info");
             return;
         }
 
@@ -246,14 +418,30 @@ public partial class WorkspaceView : UserControl
             var branches = await Task.Run(() => GitLocal.GetBranches(path));
             var conflicts = await Task.Run(() => GitLocal.GetConflicts(path));
 
-            ChangeGrid.ItemsSource = changes;
-            HistoryGrid.ItemsSource = history;
+            _changes = changes.ToList();
+            RenderChanges();
+            HistoryList.ItemsSource = history;
+
+            _branches = branches.Select(branch => new BranchItem(
+                    branch.Name,
+                    branch.IsCurrent,
+                    branch.Ahead is > 0 ? "↑" + branch.Ahead : string.Empty,
+                    branch.Behind is > 0 ? "↓" + branch.Behind : string.Empty))
+                .ToList();
+            RenderBranches();
 
             var current = branches.FirstOrDefault(x => x.IsCurrent);
-            BranchText.Text = "分支：" + (current?.Name ?? GitLocal.GetCurrentBranch(path));
+            BranchText.Text = current?.Name ?? GitLocal.GetCurrentBranch(path);
             AheadBehindText.Text = current is null
                 ? string.Empty
-                : $"领先 {current.Ahead ?? 0} / 落后 {current.Behind ?? 0}";
+                : (current.Ahead ?? 0) == 0 && (current.Behind ?? 0) == 0
+                    ? "与远程同步"
+                    : $"领先 {current.Ahead ?? 0} 个提交 · 落后 {current.Behind ?? 0} 个提交";
+
+            StatChanges.Text = _changes.Count.ToString();
+            StatStaged.Text = _changes.Count(x => x.Staged).ToString();
+            StatCommits.Text = history.Count.ToString();
+            StatBranches.Text = _branches.Count.ToString();
 
             if (conflicts.Count > 0)
             {
@@ -267,29 +455,52 @@ public partial class WorkspaceView : UserControl
                 ConflictPanel.Visibility = Visibility.Collapsed;
             }
 
-            StatusText.Text = $"已刷新：{DateTime.Now:HH:mm:ss}";
+            SyncText.Text = "已刷新 " + DateTime.Now.ToString("HH:mm:ss");
         }
         catch (Exception ex)
         {
-            StatusText.Text = "刷新失败：" + ex.Message;
+            SetStatus("刷新失败：" + ex.Message, "Danger");
         }
+    }
+
+    /// <summary>把变更列表渲染到界面并同步空态。</summary>
+    private void RenderChanges()
+    {
+        ChangeList.ItemsSource = _changes;
+        ChangeList.Visibility = _changes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ChangeEmptyText.Visibility = _changes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var staged = _changes.Count(x => x.Staged);
+        ChangeSummaryText.Text = _changes.Count == 0
+            ? "工作区干净"
+            : $"共 {_changes.Count} 个变更 · {staged} 个已暂存";
+        StagedHintText.Text = staged == 0 ? "暂存区为空" : staged + " 个文件已暂存";
+        StatChanges.Text = _changes.Count.ToString();
+        StatStaged.Text = staged.ToString();
+    }
+
+    /// <summary>把分支列表渲染到界面。</summary>
+    private void RenderBranches()
+    {
+        BranchList.ItemsSource = _branches;
+        StatBranches.Text = _branches.Count.ToString();
     }
 
     /// <summary>手动刷新。</summary>
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
         await RefreshRepositoryAsync(fetchRemote: true);
+        SetStatus("已刷新仓库状态。", "Success");
     }
 
     /// <summary>全部暂存。</summary>
     private async void StageAll_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentPath is null || ChangeGrid.ItemsSource is not IEnumerable<ChangeRow> rows)
+        if (_currentPath is null)
         {
             return;
         }
 
-        var paths = rows.Select(x => x.Path).ToList();
+        var paths = _changes.Select(x => x.Path).ToList();
         if (paths.Count == 0)
         {
             return;
@@ -297,60 +508,72 @@ public partial class WorkspaceView : UserControl
 
         try
         {
-            await Task.Run(() => GitLocal.Stage(_currentPath, paths));
+            var path = _currentPath;
+            await Task.Run(() => GitLocal.Stage(path, paths));
             await RefreshRepositoryAsync();
+            SetStatus("已暂存全部变更。", "Success");
         }
         catch (Exception ex)
         {
-            StatusText.Text = "暂存失败：" + ex.Message;
+            SetStatus("暂存失败：" + ex.Message, "Danger");
         }
     }
 
-    /// <summary>暂存选中文件。</summary>
-    private async void StageSelected_Click(object sender, RoutedEventArgs e)
-    {
-        await StageOrUnstageAsync(stage: true);
-    }
-
-    /// <summary>取消暂存选中文件。</summary>
-    private async void UnstageSelected_Click(object sender, RoutedEventArgs e)
-    {
-        await StageOrUnstageAsync(stage: false);
-    }
-
-    private async Task StageOrUnstageAsync(bool stage)
+    /// <summary>取消全部暂存。</summary>
+    private async void UnstageAll_Click(object sender, RoutedEventArgs e)
     {
         if (_currentPath is null)
         {
             return;
         }
 
-        var rows = ChangeGrid.SelectedItems.OfType<ChangeRow>().ToList();
-        if (rows.Count == 0)
+        var paths = _changes.Where(x => x.Staged).Select(x => x.Path).ToList();
+        if (paths.Count == 0)
         {
-            StatusText.Text = "请先在工作区列表中选择文件。";
             return;
         }
 
         try
         {
-            var paths = rows.Select(x => x.Path).ToList();
+            var path = _currentPath;
+            await Task.Run(() => GitLocal.Unstage(path, paths));
+            await RefreshRepositoryAsync();
+            SetStatus("已取消全部暂存。", "Success");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("取消暂存失败：" + ex.Message, "Danger");
+        }
+    }
+
+    /// <summary>双击变更行：未暂存则暂存，已暂存则取消暂存。</summary>
+    private async void ChangeList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (_currentPath is null || ChangeList.SelectedItem is not ChangeRow row)
+        {
+            return;
+        }
+
+        try
+        {
+            var path = _currentPath;
+            var stage = !row.Staged;
             await Task.Run(() =>
             {
                 if (stage)
                 {
-                    GitLocal.Stage(_currentPath, paths);
+                    GitLocal.Stage(path, new[] { row.Path });
                 }
                 else
                 {
-                    GitLocal.Unstage(_currentPath, paths);
+                    GitLocal.Unstage(path, new[] { row.Path });
                 }
             });
             await RefreshRepositoryAsync();
         }
         catch (Exception ex)
         {
-            StatusText.Text = (stage ? "暂存" : "取消暂存") + "失败：" + ex.Message;
+            SetStatus("变更暂存状态切换失败：" + ex.Message, "Danger");
         }
     }
 
@@ -359,6 +582,7 @@ public partial class WorkspaceView : UserControl
     {
         if (_currentPath is null)
         {
+            SetStatus("请先打开本地仓库。", "Warning");
             return;
         }
 
@@ -366,6 +590,12 @@ public partial class WorkspaceView : UserControl
         if (message.Length == 0)
         {
             MessageBox.Show("请输入提交信息。", "提交", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!_changes.Any(x => x.Staged))
+        {
+            MessageBox.Show("暂存区为空，请先暂存要提交的文件。", "提交", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -378,10 +608,11 @@ public partial class WorkspaceView : UserControl
 
         try
         {
-            await Task.Run(() => GitLocal.Commit(_currentPath, message, name, email));
+            var path = _currentPath;
+            await Task.Run(() => GitLocal.Commit(path, message, name, email));
             CommitMessageBox.Clear();
-            StatusText.Text = "提交成功。";
             await RefreshRepositoryAsync();
+            SetStatus("提交成功。", "Success");
         }
         catch (Exception ex)
         {
@@ -394,13 +625,14 @@ public partial class WorkspaceView : UserControl
     {
         if (_currentPath is null)
         {
-            StatusText.Text = "请先打开本地仓库。";
+            SetStatus("请先打开本地仓库。", "Warning");
             return;
         }
 
+        var path = _currentPath;
         try
         {
-            if (GitLocal.IsDirty(_currentPath))
+            if (GitLocal.IsDirty(path))
             {
                 if (MessageBox.Show(
                         "工作区有未提交变更。是否丢弃这些变更后继续拉取？\n选择“否”将取消拉取。",
@@ -411,38 +643,41 @@ public partial class WorkspaceView : UserControl
                     return;
                 }
 
-                await Task.Run(() => GitLocal.DiscardAllChanges(_currentPath));
+                await Task.Run(() => GitLocal.DiscardAllChanges(path));
             }
 
             _wasCleanBeforePull = true;
-            _prePullHeadSha = await Task.Run(() => GitLocal.GetHeadSha(_currentPath));
-            var branch = await Task.Run(() => GitLocal.GetCurrentBranch(_currentPath));
-            StatusText.Text = "正在拉取...";
+            _prePullHeadSha = await Task.Run(() => GitLocal.GetHeadSha(path));
+            var branch = await Task.Run(() => GitLocal.GetCurrentBranch(path));
+            SetStatus("正在拉取...", "Info");
+            OperationText.Text = "拉取：" + branch;
             Progress.Value = 0;
             var progress = CreateProgress();
             try
             {
-                await _gitCli.PullAsync(_currentPath, branch, progress);
+                await _gitCli.PullAsync(path, branch, progress);
             }
             catch (GitOperationException ex)
             {
                 await RefreshRepositoryAsync();
                 if (ConflictPanel.Visibility == Visibility.Visible)
                 {
-                    StatusText.Text = "拉取产生合并冲突，请手工解决或中止合并。";
+                    SetStatus("拉取产生合并冲突，请手工解决或中止合并。", "Warning");
                 }
                 else
                 {
                     MessageBox.Show(ex.Message, "拉取失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                    SetStatus("拉取失败。", "Danger");
                 }
 
                 return;
             }
 
+            Progress.Value = 100;
             await RefreshRepositoryAsync();
-            StatusText.Text = ConflictPanel.Visibility == Visibility.Visible
-                ? "拉取完成，但存在冲突。"
-                : "拉取完成。";
+            OperationText.Text = "拉取完成。";
+            SetStatus(ConflictPanel.Visibility == Visibility.Visible ? "拉取完成，但存在冲突。" : "拉取完成。",
+                ConflictPanel.Visibility == Visibility.Visible ? "Warning" : "Success");
         }
         catch (Exception ex)
         {
@@ -455,24 +690,28 @@ public partial class WorkspaceView : UserControl
     {
         if (_currentPath is null)
         {
-            StatusText.Text = "请先打开本地仓库。";
+            SetStatus("请先打开本地仓库。", "Warning");
             return;
         }
 
+        var path = _currentPath;
         try
         {
-            var branch = await Task.Run(() => GitLocal.GetCurrentBranch(_currentPath));
-            StatusText.Text = "正在推送...";
+            var branch = await Task.Run(() => GitLocal.GetCurrentBranch(path));
+            SetStatus("正在推送 " + branch + " ...", "Info");
+            OperationText.Text = "推送：" + branch;
             Progress.Value = 0;
             var progress = CreateProgress();
-            await _gitCli.PushAsync(_currentPath, branch, progress);
+            await _gitCli.PushAsync(path, branch, progress);
+            Progress.Value = 100;
             await RefreshRepositoryAsync();
-            StatusText.Text = "推送完成。";
+            OperationText.Text = "推送完成。";
+            SetStatus("推送完成：" + branch, "Success");
         }
         catch (GitOperationException ex)
         {
             MessageBox.Show(ex.Message, "推送失败", MessageBoxButton.OK, MessageBoxImage.Error);
-            StatusText.Text = "推送失败。";
+            SetStatus("推送失败。", "Danger");
         }
         catch (Exception ex)
         {
@@ -485,13 +724,14 @@ public partial class WorkspaceView : UserControl
     {
         if (_currentPath is null)
         {
-            StatusText.Text = "请先打开本地仓库。";
+            SetStatus("请先打开本地仓库。", "Warning");
             return;
         }
 
         try
         {
-            var branches = await Task.Run(() => GitLocal.GetBranches(_currentPath));
+            var path = _currentPath;
+            var branches = await Task.Run(() => GitLocal.GetBranches(path));
             var dialog = new BranchDialog(branches) { Owner = Window.GetWindow(this) };
             if (dialog.ShowDialog() != true)
             {
@@ -500,19 +740,64 @@ public partial class WorkspaceView : UserControl
 
             if (dialog.CreateNew)
             {
-                await Task.Run(() => GitLocal.CreateAndCheckoutBranch(_currentPath, dialog.NewBranchName!));
+                await Task.Run(() => GitLocal.CreateAndCheckoutBranch(path, dialog.NewBranchName!));
             }
             else if (!string.IsNullOrWhiteSpace(dialog.SelectedBranchName))
             {
-                await Task.Run(() => GitLocal.CheckoutBranch(_currentPath, dialog.SelectedBranchName));
+                await Task.Run(() => GitLocal.CheckoutBranch(path, dialog.SelectedBranchName));
             }
 
             await RefreshRepositoryAsync();
-            StatusText.Text = "分支操作完成。";
+            SetStatus("分支操作完成。", "Success");
+            MainTabs.SelectedIndex = 0;
         }
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, "分支操作失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>切换到分支页双击的分支。</summary>
+    private async void BranchList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (_currentPath is null || BranchList.SelectedItem is not BranchItem item || item.IsCurrent)
+        {
+            return;
+        }
+
+        await SwitchBranchAsync(item.Name);
+    }
+
+    /// <summary>切换到分支页选中的分支。</summary>
+    private async void BranchSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPath is null || BranchList.SelectedItem is not BranchItem item)
+        {
+            SetStatus("请先在分支列表中选择一个分支。", "Warning");
+            return;
+        }
+
+        await SwitchBranchAsync(item.Name);
+    }
+
+    /// <summary>执行分支切换并刷新。</summary>
+    private async Task SwitchBranchAsync(string name)
+    {
+        var path = _currentPath;
+        if (path is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() => GitLocal.CheckoutBranch(path, name));
+            await RefreshRepositoryAsync();
+            SetStatus("已切换到分支 " + name, "Success");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "切换分支失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -545,25 +830,26 @@ public partial class WorkspaceView : UserControl
                 _api,
                 config.SshPublicKeyPath,
                 Environment.MachineName);
-            StatusText.Text = "设置已保存，SSH 公钥已同步。";
+            SetStatus("设置已保存，SSH 公钥已同步。", "Success");
         }
         catch (Exception ex)
         {
-            StatusText.Text = "设置已保存，但公钥同步失败：" + ex.Message;
+            SetStatus("设置已保存，但公钥同步失败：" + ex.Message, "Warning");
         }
     }
 
     /// <summary>查看选中提交的详情与差异。</summary>
-    private async void History_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void HistoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_currentPath is null || HistoryGrid.SelectedItem is not CommitRow row)
+        if (_currentPath is null || HistoryList.SelectedItem is not CommitRow row)
         {
             return;
         }
 
         try
         {
-            var detail = await Task.Run(() => GitLocal.GetCommitDetail(_currentPath, row.Sha));
+            var path = _currentPath;
+            var detail = await Task.Run(() => GitLocal.GetCommitDetail(path, row.Sha));
             CommitDetailBox.Text =
                 $"提交：{detail.Sha}{Environment.NewLine}" +
                 $"作者：{detail.Author}{Environment.NewLine}" +
@@ -577,29 +863,26 @@ public partial class WorkspaceView : UserControl
         }
     }
 
-    /// <summary>打开选中变更所在文件夹。</summary>
-    private void OpenChangeFolder_Click(object sender, RoutedEventArgs e)
+    /// <summary>切到历史页时自动选中第一条提交。</summary>
+    private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_currentPath is null || ChangeGrid.SelectedItem is not ChangeRow row)
+        if (MainTabs.SelectedIndex != 1)
         {
             return;
         }
 
-        try
+        if (HistoryList.SelectedItem is null && HistoryList.Items.Count > 0)
         {
-            var fullPath = Path.Combine(_currentPath, row.Path);
-            if (File.Exists(fullPath))
-            {
-                Process.Start("explorer.exe", $"/select,\"{fullPath}\"");
-            }
-            else
-            {
-                Process.Start("explorer.exe", _currentPath);
-            }
+            HistoryList.SelectedIndex = 0;
         }
-        catch (Exception ex)
+    }
+
+    /// <summary>选中服务器仓库时刷新右栏的仓库详情。</summary>
+    private void ServerRepoList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ServerRepoList.SelectedItem is RepositoryDto repo)
         {
-            StatusText.Text = "打开文件夹失败：" + ex.Message;
+            _ = LoadRepoDetailsAsync(repo);
         }
     }
 
@@ -632,17 +915,27 @@ public partial class WorkspaceView : UserControl
 
         try
         {
+            var path = _currentPath;
             var sha = _prePullHeadSha;
-            await Task.Run(() => GitLocal.AbortMerge(_currentPath, sha));
+            await Task.Run(() => GitLocal.AbortMerge(path, sha));
             _prePullHeadSha = null;
             _wasCleanBeforePull = false;
             await RefreshRepositoryAsync();
-            StatusText.Text = "已中止合并。";
+            SetStatus("已中止合并。", "Success");
         }
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, "中止合并失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    /// <summary>工具栏主题切换：立即生效并写入本地配置，下次启动沿用。</summary>
+    private void ThemeToggle_Changed(object? sender, AppTheme mode)
+    {
+        _configService.Config.Theme = ThemeManager.Name(mode);
+        _configService.Save();
+        TitleBarTheme.Apply(Window.GetWindow(this)!);
+        SetStatus(mode == AppTheme.Dark ? "已切换到深色模式。" : "已切换到浅色模式。", "Info");
     }
 
     /// <summary>退出登录。</summary>
@@ -664,6 +957,17 @@ public partial class WorkspaceView : UserControl
         return $"ssh://{_system.SshUser}@{host}:{_system.SshPort}/{repo.Name}.git";
     }
 
+    /// <summary>更新状态栏文本与状态点颜色。</summary>
+    private void SetStatus(string text, string brushKey)
+    {
+        StatusText.Text = text;
+        if (TryFindResource(brushKey) is System.Windows.Media.Brush brush)
+        {
+            StatusDot.Fill = brush;
+        }
+    }
+
+
     /// <summary>创建把 Git 进度映射到 UI 的进度回调。</summary>
     private IProgress<GitProgress> CreateProgress()
     {
@@ -676,7 +980,7 @@ public partial class WorkspaceView : UserControl
 
             if (!string.IsNullOrWhiteSpace(value.Text))
             {
-                StatusText.Text = value.Text;
+                OperationText.Text = value.Text;
             }
         });
     }

@@ -119,7 +119,7 @@ public sealed class AuthService
         return new LoginResponse(token, UserService.ToDto(user), BuildSystemInfo());
     }
 
-    /// <summary>构造系统信息。</summary>
+    /// <summary>构造系统信息。SshConfigured 为 false 时客户端应提示管理员重新应用 SSH 配置。</summary>
     public SystemInfoDto BuildSystemInfo()
     {
         return new SystemInfoDto(
@@ -127,7 +127,9 @@ public sealed class AuthService
             LanGitConstants.ApiVersion,
             LanGitConstants.MinClientVersion,
             _settings.Config.SshPort,
-            _settings.Config.SshUser);
+            _settings.Config.SshUser,
+            _settings.Config.SshConfigured,
+            LanGit.Shared.Diagnostics.AppLog.Directory);
     }
 
     /// <summary>签发 HS256 JWT，包含 sub、name、role 与 ver。</summary>

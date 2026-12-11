@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using LanGit.Shared.Diagnostics;
 
 namespace LanGit.Studio.Services;
 
@@ -32,6 +33,7 @@ public static class SshKeyManager
             }
             catch (Exception ex)
             {
+                AppLog.Error("现有 SSH 私钥无法解析：" + privatePath, ex);
                 throw new InvalidOperationException(
                     "现有 SSH 私钥无法读取，请备份并删除后重试：" + ex.Message, ex);
             }
@@ -39,6 +41,7 @@ public static class SshKeyManager
             if (!File.Exists(publicPath))
             {
                 File.WriteAllText(publicPath, BuildPublicKeyLine(existing), Encoding.ASCII);
+                AppLog.Info("由现有私钥重建公钥：" + publicPath);
             }
 
             RestrictPrivateKeyAcl(privatePath);
@@ -50,6 +53,7 @@ public static class SshKeyManager
         File.WriteAllText(privatePath, pem, Encoding.ASCII);
         File.WriteAllText(publicPath, BuildPublicKeyLine(rsa), Encoding.ASCII);
         RestrictPrivateKeyAcl(privatePath);
+        AppLog.Info("已生成新的 SSH 密钥对：" + privatePath);
     }
 
     /// <summary>读取公钥文件内容。</summary>

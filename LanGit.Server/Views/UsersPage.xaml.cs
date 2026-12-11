@@ -59,7 +59,7 @@ public partial class UsersPage : System.Windows.Controls.UserControl, IRefreshab
                     ?? throw new InvalidOperationException("未找到启用的管理员。");
                 var user = await services.GetRequiredService<UserService>()
                     .CreateAsync(admin, dialog.Request).ConfigureAwait(true);
-                StatusText.Text = $"已创建用户 {user.UserName}。";
+                StatusText.Text = $"已创建用户 {user.UserName}。" + BuildClientHint(user.UserName);
             }).ConfigureAwait(true);
             await RefreshAsync();
         }
@@ -135,19 +135,37 @@ public partial class UsersPage : System.Windows.Controls.UserControl, IRefreshab
 
             if (result is not null)
             {
-                new TemporaryPasswordDialog(result.TemporaryPassword)
+                new TemporaryPasswordDialog(
+                    result.TemporaryPassword,
+                    BuildClientHint(user.UserName))
                 {
                     Owner = Window.GetWindow(this),
                 }.ShowDialog();
             }
 
-            StatusText.Text = $"已重置用户 {user.UserName} 的密码。";
+            StatusText.Text = $"已重置用户 {user.UserName} 的密码。"
+                              + "客户端用服务器地址 " + ClientAddress() + " 登录。";
             await RefreshAsync();
         }
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, "重置密码失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    /// <summary>客户端登录页应填写的服务器地址（按当前端口与本机网卡生成）。</summary>
+    private static string ClientAddress()
+    {
+        return ClientGuideBuilder.PrimaryAddress(
+                   ClientGuideBuilder.LanAddresses(),
+                   Environment.MachineName)
+               + ":" + App.Settings.Config.ApiPort;
+    }
+
+    /// <summary>给出该账号在客户端登录页的填写提示。</summary>
+    private static string BuildClientHint(string userName)
+    {
+        return $"客户端登录页填写：服务器地址 {ClientAddress()}，用户名 {userName}。";
     }
 
     /// <summary>查看并吊销用户公钥。</summary>

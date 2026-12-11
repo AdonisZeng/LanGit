@@ -52,8 +52,8 @@ public static class LanGitConstants
     /// <summary>仓库统计刷新间隔（分钟）。</summary>
     public const int StatsRefreshMinutes = 10;
 
-    /// <summary>日志保留天数。</summary>
-    public const int LogRetentionDays = 14;
+    /// <summary>程序运行日志保留天数；exe 同级 logs 中超过该天数的 .txt 会在启动时清理。</summary>
+    public const int LogRetentionDays = 7;
 
     /// <summary>回收站保留天数。</summary>
     public const int TrashRetentionDays = 30;
