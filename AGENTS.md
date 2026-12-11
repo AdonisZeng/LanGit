@@ -24,6 +24,15 @@ https://github.com/AdonisZeng/LanGit.git
   2. `build.ps1 -Version`；
   3. 安装包文件名 `LanGit-Setup-<版本>.exe`；
   4. GitHub Release 标题。
+- 版本号定义在三处，升级时必须同时改：
+  1. `Directory.Build.props` 的 `<Version>`（Server/Agent/Studio 共用，`AppVersion.Current` 读取入口程序集版本）；
+  2. `installer/build.ps1` 的 `-Version` 默认值；
+  3. `installer/LanGit.iss` 的 `MyAppVersion` 默认值。
+- 提交前必须确认这三处真的进了暂存区：`git diff --cached -- <文件>` 能看到新版本号。
+- **长度相同的版本号改动可能被编辑工具的 mtime 保留坑掉**：`0.1.0` → `0.2.0` 这类改动不改变文件字节数，若编辑工具保留了原 mtime（DSH 的 `ops_edit_file` 即如此），Git 会因 stat 缓存判定文件未变而静默跳过 `git add`。
+  - 症状：`git status` 干净、`git ls-files -s` 与 `git rev-parse HEAD:<文件>` 一致，但 `git hash-object <文件>` 与之不同。
+  - 后果：只提交了 `.iss` 而漏掉前两处时，安装包文件名是 `0.2.0`，但两个 exe 内部版本仍是 `0.1.0`，程序内更新会误判「已是最新」。
+  - 处置：`touch <文件>` 刷新 mtime 后重新 `git add`；或 `git update-index --really-refresh` 强制重算。发布前用 `(Get-Item <exe>).VersionInfo.FileVersion` 复核产物版本。
 - 数据库迁移只向前；回滚依赖升级前备份，不依赖反向迁移。
 
 ### 3. 开发机前置
