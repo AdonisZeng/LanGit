@@ -85,7 +85,8 @@ internal sealed partial class SshShellHandler
                 return 1;
             }
 
-            if (!RepoName.IsUnderRoot(config.RepoRoot, repository.DiskPath))
+            // 仓库存储位置可迁移，旧位置与新位置可能同时存在仓库，必须按根目录集合校验。
+            if (!RepoName.IsUnderAnyRoot(config.GetRepoRoots(), repository.DiskPath))
             {
                 AgentLog.Error($"仓库 {repoName} 的 DiskPath 越界：{repository.DiskPath}");
                 AgentHost.WriteError("仓库配置异常，请联系管理员。");
@@ -316,7 +317,10 @@ internal sealed partial class SshShellHandler
         var startInfo = new ProcessStartInfo
         {
             FileName = config.GitPath,
-            WorkingDirectory = config.RepoRoot,
+            // 工作目录用仓库自身的真实路径：存储位置可迁移，仓库未必落在默认根目录下。
+            WorkingDirectory = Directory.Exists(repository.DiskPath)
+                ? repository.DiskPath
+                : config.RepoRoot,
             UseShellExecute = false,
             CreateNoWindow = true,
         };

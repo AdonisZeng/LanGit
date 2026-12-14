@@ -497,6 +497,13 @@ public sealed class SshConfigService
         ApplyDirectoryAcl(_paths.TrashDir, admin, system);
         ApplyDirectoryAcl(_paths.DataDir, admin, system, userName + ":(OI)(CI)M");
         ApplyDirectoryAcl(_paths.ReposDir, admin, system, userName + ":(OI)(CI)M");
+
+        // 仓库存储位置可迁移：尚未搬完的旧位置同样要授予写权限，
+        // 否则迁移过程中旧位置的仓库既不能 push 也不能被清理。
+        foreach (var root in _paths.LegacyReposRoots)
+        {
+            ApplyDirectoryAcl(root, admin, system, userName + ":(OI)(CI)M");
+        }
         ApplyDirectoryAcl(_paths.HooksDir, admin, system, userName + ":(OI)(CI)RX");
         ApplyDirectoryAcl(_paths.RuntimeDir, admin, system, userName + ":(OI)(CI)RX");
 

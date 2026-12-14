@@ -85,7 +85,8 @@ public sealed record RepositoryDto(
     string CloneUrl,
     long? SizeBytes,
     string? LastCommitAt,
-    string CreatedAt);
+    string CreatedAt,
+    string? DiskPath = null);
 
 /// <summary>
 /// 创建仓库请求。
@@ -143,7 +144,8 @@ public sealed record SystemInfoDto(
     int SshPort,
     string SshUser,
     bool SshConfigured = true,
-    string? LogDirectory = null);
+    string? LogDirectory = null,
+    bool AllowDeveloperCreateRepository = true);
 
 /// <summary>
 /// 健康检查结果。供管理端仪表盘与 /api/system/health 共用。

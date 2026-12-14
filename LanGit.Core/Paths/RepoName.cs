@@ -110,11 +110,47 @@ public static partial class RepoName
     /// <summary>判断路径是否位于指定根目录下（大小写不敏感）。</summary>
     public static bool IsUnderRoot(string root, string path)
     {
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            return false;
+        }
+
         var normalizedRoot = Path.GetFullPath(root)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-            + Path.DirectorySeparatorChar;
-        var normalizedPath = Path.GetFullPath(path);
-        return normalizedPath.StartsWith(normalizedRoot, StringComparison.OrdinalIgnoreCase);
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var normalizedPath = Path.GetFullPath(path)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        // 根目录本身也算在范围内：迁移期间会把单个仓库目录登记成放行根目录。
+        if (string.Equals(normalizedPath, normalizedRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return normalizedPath.StartsWith(
+            normalizedRoot + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 判断路径是否位于任意一个允许的根目录下。
+    /// 仓库存储位置可迁移，旧位置与新位置可能同时存在仓库，因此校验必须按集合而非单一根目录。
+    /// </summary>
+    public static bool IsUnderAnyRoot(IEnumerable<string>? roots, string path)
+    {
+        if (roots is null)
+        {
+            return false;
+        }
+
+        foreach (var root in roots)
+        {
+            if (!string.IsNullOrWhiteSpace(root) && IsUnderRoot(root, path))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]

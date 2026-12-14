@@ -12,8 +12,17 @@ public sealed record CommitRow(string Sha, string ShortSha, string Message, stri
 /// <summary>本地分支行。</summary>
 public sealed record BranchRow(string Name, bool IsCurrent, int? Ahead, int? Behind);
 
-/// <summary>提交详情。</summary>
-public sealed record CommitDetail(string Sha, string Message, string Author, string When, string Diff);
+/// <summary>提交信息头（文件列表与差异分开取，界面按需加载）。</summary>
+public sealed record CommitInfo(string Sha, string ShortSha, string Message, string Author, string AuthorEmail, string When);
+
+/// <summary>提交涉及的一个文件：Status 为 A/M/D/R 单字符，Added/Removed 为增删行统计。</summary>
+public sealed record CommitFileChange(string Path, string Status, string StatusText, int Added, int Removed);
+
+/// <summary>文件的纯文本差异（不含作者与提交信息）。</summary>
+public sealed record CommitFileDiff(string Path, string Status, string Patch, bool Truncated, string? Error);
+
+/// <summary>差异中的一行：Kind 为 +（新增）、-（删除）、@（片区头）或空格（上下文）。</summary>
+public sealed record DiffLineRow(string Kind, string Sign, string OldLineNo, string NewLineNo, string Text, bool IsAdded, bool IsRemoved);
 
 /// <summary>
 /// 基于 LibGit2Sharp 的本地仓库操作。每次调用独立打开/释放仓库，
@@ -114,8 +123,23 @@ public static class GitLocal
             .ToList();
     }
 
-    /// <summary>读取提交详情与相对父提交的差异。</summary>
-    public static CommitDetail GetCommitDetail(string path, string sha)
+    /// <summary>读取提交信息头（不含差异）。</summary>
+    public static CommitInfo GetCommitInfo(string path, string sha)
+    {
+        using var repo = new Repository(path);
+        var commit = repo.Lookup<Commit>(sha)
+                     ?? throw new InvalidOperationException("提交不存在。");
+        return new CommitInfo(
+            commit.Sha,
+            commit.Sha[..8],
+            commit.Message,
+            Sanitize(commit.Author.Name),
+            Sanitize(commit.Author.Email),
+            Sanitize(commit.Author.When.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")));
+    }
+
+    /// <summary>读取提交涉及的文件清单（相对第一个父提交）。</summary>
+    public static IReadOnlyList<CommitFileChange> GetCommitFiles(string path, string sha)
     {
         using var repo = new Repository(path);
         var commit = repo.Lookup<Commit>(sha)
@@ -123,25 +147,177 @@ public static class GitLocal
         var parentTree = commit.Parents.FirstOrDefault()?.Tree;
         var patch = repo.Diff.Compare<Patch>(parentTree, commit.Tree);
 
-        var builder = new StringBuilder();
+        var rows = new List<CommitFileChange>();
         foreach (var change in patch)
         {
-            builder.Append("=== ").Append(change.Path).Append(" (").Append(change.Status).AppendLine(") ===");
-            builder.AppendLine(change.Patch);
+            var status = DescribeChangeStatus(change.Status);
+            rows.Add(new CommitFileChange(
+                Sanitize(change.Path),
+                status,
+                DescribeChangeText(change.Status),
+                change.LinesAdded,
+                change.LinesDeleted));
         }
 
-        var diff = builder.ToString();
-        if (diff.Length > 30000)
+        return rows;
+    }
+
+    /// <summary>读取单个文件在该提交中相对父提交的文本差异。</summary>
+    public static CommitFileDiff GetFileDiff(string path, string sha, string filePath)
+    {
+        using var repo = new Repository(path);
+        var commit = repo.Lookup<Commit>(sha)
+                     ?? throw new InvalidOperationException("提交不存在。");
+        var parentTree = commit.Parents.FirstOrDefault()?.Tree;
+        var patch = repo.Diff.Compare<Patch>(parentTree, commit.Tree, new[] { filePath });
+
+        var change = patch.FirstOrDefault(c => string.Equals(c.Path, filePath, StringComparison.Ordinal));
+        if (change is null)
         {
-            diff = diff[..30000] + Environment.NewLine + "...（差异过长，已截断）";
+            return new CommitFileDiff(Sanitize(filePath), "?", string.Empty, false, "没有找到该文件的差异。");
         }
 
-        return new CommitDetail(
-            commit.Sha,
-            commit.Message,
-            commit.Author.Name + " <" + commit.Author.Email + ">",
-            commit.Author.When.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
-            diff);
+        var text = Sanitize(change.Patch);
+        var truncated = text.Length > 200000;
+        if (truncated)
+        {
+            text = text[..200000] + Environment.NewLine + "…（差异过长，此处只显示前 200000 个字符）";
+        }
+
+        return new CommitFileDiff(Sanitize(change.Path), DescribeChangeStatus(change.Status), text, truncated, null);
+    }
+
+    /// <summary>把补丁文本拆成按行的高亮行。</summary>
+    public static IReadOnlyList<DiffLineRow> ParseDiffLines(string? patch)
+    {
+        if (string.IsNullOrEmpty(patch))
+        {
+            return Array.Empty<DiffLineRow>();
+        }
+
+        var rows = new List<DiffLineRow>(512);
+        int oldNo = 0;
+        int newNo = 0;
+        var inHunk = false;
+        foreach (var raw in patch.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.StartsWith("@@", StringComparison.Ordinal))
+            {
+                inHunk = true;
+                ParseHunkHeader(line, ref oldNo, ref newNo);
+                rows.Add(new DiffLineRow("@", string.Empty, string.Empty, string.Empty, line, false, false));
+                continue;
+            }
+
+            // “diff --git / index / --- / +++” 等文件头只描述文件本身，不进入逐行视图。
+            if (!inHunk || line.Length == 0)
+            {
+                continue;
+            }
+
+            var kind = line[0];
+            var text = line.Length > 1 ? line[1..] : string.Empty;
+            switch (kind)
+            {
+                case '+':
+                    rows.Add(new DiffLineRow("+", "+", string.Empty, newNo.ToString(), text, true, false));
+                    newNo++;
+                    break;
+                case '-':
+                    rows.Add(new DiffLineRow("-", "-", oldNo.ToString(), string.Empty, text, false, true));
+                    oldNo++;
+                    break;
+                case ' ':
+                    rows.Add(new DiffLineRow(" ", " ", oldNo.ToString(), newNo.ToString(), text, false, false));
+                    oldNo++;
+                    newNo++;
+                    break;
+                case '\\':
+                    rows.Add(new DiffLineRow(" ", " ", string.Empty, string.Empty, line, false, false));
+                    break;
+                default:
+                    rows.Add(new DiffLineRow(" ", " ", string.Empty, string.Empty, line, false, false));
+                    break;
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>去掉差异文本里可能出现的非可见字符，避免界面渲染异常。</summary>
+    private static string Sanitize(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        return text.Replace("\u001b", string.Empty).Replace("\0", string.Empty);
+    }
+
+    /// <summary>解析 @@ -a,b +c,d @@ 头，得到两侧行号起点。</summary>
+    private static void ParseHunkHeader(string line, ref int oldNo, ref int newNo)
+    {
+        var minus = line.IndexOf('-', StringComparison.Ordinal);
+        var plus = line.IndexOf('+', StringComparison.Ordinal);
+        if (minus < 0 || plus < 0)
+        {
+            return;
+        }
+
+        var oldText = line[(minus + 1)..plus].Trim();
+        var newText = line[(plus + 1)..].Trim();
+        var space = newText.IndexOf(' ', StringComparison.Ordinal);
+        if (space >= 0)
+        {
+            newText = newText[..space];
+        }
+
+        oldNo = ParseRangeStart(oldText);
+        newNo = ParseRangeStart(newText);
+    }
+
+    /// <summary>从 “起点,长度” 中取出起点行号。</summary>
+    private static int ParseRangeStart(string text)
+    {
+        var comma = text.IndexOf(',', StringComparison.Ordinal);
+        if (comma >= 0)
+        {
+            text = text[..comma];
+        }
+
+        return int.TryParse(text, out var value) ? value : 0;
+    }
+
+    /// <summary>把补丁状态折叠为单字符标记。</summary>
+    private static string DescribeChangeStatus(ChangeKind kind)
+    {
+        return kind switch
+        {
+            ChangeKind.Added => "A",
+            ChangeKind.Deleted => "D",
+            ChangeKind.Modified => "M",
+            ChangeKind.Renamed => "R",
+            ChangeKind.Copied => "C",
+            _ => "M",
+        };
+    }
+
+    /// <summary>把补丁状态翻译为中文描述。</summary>
+    private static string DescribeChangeText(ChangeKind kind)
+    {
+        return kind switch
+        {
+            ChangeKind.Added => "新增",
+            ChangeKind.Deleted => "删除",
+            ChangeKind.Modified => "修改",
+            ChangeKind.Renamed => "重命名",
+            ChangeKind.Copied => "复制",
+            ChangeKind.Unmodified => "未修改",
+            ChangeKind.TypeChanged => "类型变更",
+            _ => kind.ToString(),
+        };
     }
 
     /// <summary>读取本地分支及领先/落后计数。</summary>
@@ -294,6 +470,55 @@ public static class GitLocal
                 tracked,
                 new CheckoutOptions { CheckoutModifiers = CheckoutModifiers.Force });
         }
+    }
+
+    /// <summary>新增远端；同名远端已存在时抛异常，调用方应先查重。</summary>
+    public static void AddRemote(string path, string remoteName, string url)
+    {
+        using var repo = new Repository(path);
+        repo.Network.Remotes.Add(remoteName, url);
+    }
+
+    /// <summary>改写已有远端的 URL。</summary>
+    public static void SetRemoteUrl(string path, string remoteName, string url)
+    {
+        using var repo = new Repository(path);
+        repo.Network.Remotes.Update(remoteName, remote => remote.Url = url);
+    }
+
+    /// <summary>把指定分支的上游设为 remoteName/branchName，不产生任何网络操作。</summary>
+    public static void SetUpstream(string path, string branchName, string remoteName)
+    {
+        using var repo = new Repository(path);
+        var branch = repo.Branches[branchName]
+                     ?? throw new InvalidOperationException("分支不存在：" + branchName);
+        repo.Branches.Update(
+            branch,
+            updater => updater.TrackedBranch = "refs/remotes/" + remoteName + "/" + branchName);
+    }
+
+    /// <summary>当前分支跟踪的远端名；没有上游时返回 null。</summary>
+    public static string? GetUpstreamRemoteName(string path)
+    {
+        using var repo = new Repository(path);
+        return repo.Head.TrackedBranch?.RemoteName;
+    }
+
+    /// <summary>本地分支名列表（不含远端跟踪分支）。</summary>
+    public static IReadOnlyList<string> GetLocalBranchNames(string path)
+    {
+        using var repo = new Repository(path);
+        return repo.Branches
+            .Where(branch => !branch.IsRemote)
+            .Select(branch => branch.FriendlyName)
+            .ToList();
+    }
+
+    /// <summary>仓库是否已有提交；空仓库无法推送任何分支。</summary>
+    public static bool HasCommits(string path)
+    {
+        using var repo = new Repository(path);
+        return repo.Head.Tip is not null;
     }
 
     /// <summary>取作者名首字作为头像占位。</summary>

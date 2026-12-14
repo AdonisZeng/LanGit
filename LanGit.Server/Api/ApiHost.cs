@@ -45,6 +45,7 @@ public static class ApiHost
         builder.Services.AddScoped<SshConfigService>();
         builder.Services.AddScoped<HookService>();
         builder.Services.AddScoped<RepositoryService>();
+        builder.Services.AddScoped<RepositoryStorageService>();
         builder.Services.AddScoped<AuthService>();
         builder.Services.AddScoped<SystemService>();
         builder.Services.AddScoped<CurrentUserService>();

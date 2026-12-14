@@ -39,9 +39,12 @@ public sealed class SettingsService
     /// <summary>加载配置与凭据；配置文件损坏时回退默认配置并要求重新配置。</summary>
     public async Task LoadAsync(CancellationToken cancellationToken = default)
     {
-        Paths.EnsureDirectories();
         Config = await LoadConfigAsync(cancellationToken).ConfigureAwait(false);
         NormalizeConfig();
+
+        // 仓库根目录必须在 EnsureDirectories 之前生效，否则启动时仍会去创建默认的 repos 目录。
+        Paths.SetReposRoot(Config.ReposRoot, Config.LegacyReposRoots);
+        Paths.EnsureDirectories();
         await Secrets.LoadAsync(cancellationToken).ConfigureAwait(false);
     }
 

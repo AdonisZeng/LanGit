@@ -79,7 +79,6 @@ public partial class DashboardPage : System.Windows.Controls.UserControl, IRefre
                     .ConfigureAwait(true);
             }).ConfigureAwait(true);
 
-            UpdateClientAddress();
             LogTailBox.Text = await Task.Run(ReadLogTail).ConfigureAwait(true);
         }
         catch (Exception ex)
@@ -108,40 +107,6 @@ public partial class DashboardPage : System.Windows.Controls.UserControl, IRefre
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, "打开失败", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-    }
-
-    /// <summary>刷新“客户端怎么连”里展示的服务器地址。</summary>
-    private void UpdateClientAddress()
-    {
-        var config = App.Settings.Config;
-        var machine = Environment.MachineName;
-        var primary = ClientGuideBuilder.PrimaryAddress(
-            ClientGuideBuilder.LanAddresses(),
-            machine);
-        ClientAddressBox.Text = $"{primary}:{config.ApiPort}";
-    }
-
-    /// <summary>复制服务器地址给客户端使用。</summary>
-    private void CopyClientAddress_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Clipboard.SetText(ClientAddressBox.Text);
-            HealthText.Text = "服务器地址已复制：" + ClientAddressBox.Text;
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(ex.Message, "复制失败", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-    }
-
-    /// <summary>跳到客户端接入指引页。</summary>
-    private async void OpenGuide_Click(object sender, RoutedEventArgs e)
-    {
-        if (Window.GetWindow(this) is MainWindow window)
-        {
-            await window.ShowPageAsync("guide");
         }
     }
 

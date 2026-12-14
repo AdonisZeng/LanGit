@@ -11,6 +11,7 @@
 | v0.1 | 2026-12-07 | 初版：总体架构、SSH 身份链、权限、数据、API、里程碑 |
 | v0.2 | 2026-12-07 | 拆分 `LanGit.Agent`；修正 ACL 与密钥存储；hooks 外置并改为 per-ref 校验；补 Maintainer、错误码、测试策略、SLO、运维与客户端缺口；移除对已删除 Plan.md 的引用 |
 | v0.3 | 2026-12-07 | 保护分支新建收紧；公钥吊销改为软删除；hooks fail-closed；仓库名大小写与保留名；RSA-SHA2/libssh2 版本风险；quarantine 与权限重查；仓库状态机；hooks 改回 pre-receive 原子拒绝；审计 spool；登录锁定、最后管理员、首登改密；数据/API/运维/Studio/测试补强 |
+| v0.4 | 2026-12-12 | 建仓权限收紧：ReadOnly 不参与建仓，成员级别授予前过 `ValidateMemberGrant`；仓库存储位置可配置与可迁移：新增 `reposRoot`/`legacyReposRoots` 配置、`AgentConfig.RepoRoots` 多根目录放行、存储迁移服务与 API、设置页迁移入口、启动期补搬与按名字自愈；一并修正仓库 DTO 缺磁盘路径、维护/统计/打开目录写死默认根目录的问题 |
 
 ## 0. 文档定位与术语
 
@@ -304,7 +305,9 @@ exit /b %errorlevel%
 | `%ProgramData%\LanGit\config\` | `config.json`、`secrets.dat` | 完全控制 | 完全控制 | 无 | 关闭继承；Agent 不可读 |
 | `%ProgramData%\LanGit\data\` | `lanssh.db`、Agent 日志 | 完全控制 | 完全控制 | 修改 | Agent 需要写审计 |
 | `%ProgramData%\LanGit\runtime\` | `ssh-shell.cmd`、`agent.json` | 完全控制 | 完全控制 | 读取与执行 | 不含秘密 |
-| `%ProgramData%\LanGit\repos\` | 裸仓库 | 完全控制 | 完全控制 | 修改 | Git 对象/引用写入 |
+| `%ProgramData%\LanGit\repos\` | 裸仓库（默认根目录，可迁移） | 完全控制 | 完全控制 | 修改 | Git 对象/引用写入 |
+| `<reposRoot>\` | 迁移后的裸仓库根目录 | 完全控制 | 完全控制 | 修改 | 目标盘由管理员选择；迁移时用 `icacls /grant` 增量授权，保留原有继承 |
+| 旧仓库根目录（遗留） | 尚未搬走的裸仓库 | 完全控制 | 完全控制 | 修改 | 仅在有仓库未搬完时继续对 `lanssh` 放行 |
 | `%ProgramData%\LanGit\hooks\<repoId>\` | `pre-receive`、`post-receive` | 完全控制 | 完全控制 | 读取与执行 | 外置 hooks，防篡改 |
 | `%ProgramData%\LanGit\logs\` | Server 日志 | 完全控制 | 完全控制 | 无 | 可能含敏感信息 |
 | `%ProgramData%\LanGit\backup\` | 升级前数据库备份 | 完全控制 | 完全控制 | 无 | |
@@ -512,7 +515,8 @@ exec "C:/Program Files/LanGit/LanGit.Agent.exe" --hook post-receive
 | hooks 目录缺失导致静默放行 | `ssh-shell` 启动 `receive-pack` 前校验两个 hook 存在，缺失即拒绝 |
 | 成员读取 JWT 密钥伪造 Admin | 密钥移出数据库，存入 `config\secrets.dat`，`lanssh` 不可读 |
 | 成员通过 `lanssh` 读取密码哈希 | 密码哈希移出 `data\lanssh.db`，存入 `config\secrets.dat` |
-| 路径穿越访问仓库外文件 | 仓库名白名单 + 大小写归一 + 绝对路径拼接 + `GIT_DIR` 校验 |
+| 路径穿越访问仓库外文件 | 仓库名白名单 + 大小写归一 + 绝对路径拼接 + `GIT_DIR` 与 `DiskPath` 必须落在 `agent.json` 的 `repoRoots` 集合内 |
+| 存储迁移期间旧目录成为越权落盘点 | 旧根目录仅在仍有仓库未搬完时登记为放行根目录；全部搬完后从 `agent.json` 与 `config.json` 一并清除 |
 | 客户端伪造 `LAN_GIT_*` / `GIT_*` | 不配置 `AcceptEnv`；Agent 丢弃继承值，只使用服务端计算结果 |
 | 停用用户继续使用旧 Token | JWT 携带 `ver`，每次请求校验用户状态与 `TokenVersion` |
 | 长连接期间权限被降级 | `pre-receive` 重新查库校验用户、公钥、成员级别与仓库状态 |
@@ -546,6 +550,8 @@ exec "C:/Program Files/LanGit/LanGit.Agent.exe" --hook post-receive
 - `Maintainer` 用于负责人/评审人，解决“保护分支只能 Admin 合并”的瓶颈。
 - 非成员无法克隆、拉取、推送。
 - Admin 无需成员关系即可访问所有仓库。
+- 建仓发起者自动成为该仓库的 `Maintainer`：空仓库首推只能是默认分支，`Write` 级别推不上去，不授权就等于发布失败。
+- 非管理员能否建仓由服务端 `config.json` 的 `AllowDeveloperCreateRepository` 控制，默认开启；关闭后只有 Admin 能建仓，非管理员收到 `repo.create_forbidden`。
 
 ### 5.3 保护分支与合并路径
 
@@ -567,7 +573,9 @@ exec "C:/Program Files/LanGit/LanGit.Agent.exe" --hook post-receive
 | `receive-pack`（push） | 允许 | 允许 | 允许 | 拒绝 | 拒绝 |
 | 推送保护分支（快进） | 允许 | 允许 | 拒绝 | 拒绝 | 拒绝 |
 | 强推/删除保护分支 | 允许 | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
-| 建仓/删仓/成员/保护规则 | 允许 | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
+| 推送自己发起的建仓（首推） | 允许 | 允许 | 允许 | 拒绝 | 拒绝 |
+| 建仓（含客户端“发布本地仓库”） | 允许 | 允许（仅限自己发起的建仓） | 允许（仅限自己发起的建仓） | 拒绝 | 拒绝 |
+| 删仓/成员/保护规则 | 允许 | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 | 查看审计 | 允许 | 拒绝 | 拒绝 | 拒绝 | 拒绝 |
 | 管理自己的公钥 | 允许 | 允许 | 允许 | 允许 | 无 |
 
@@ -790,7 +798,7 @@ User 1 ─── n AuditEntry
 |---|---|---|---|---|
 | GET | `/api/repos` | 登录 | 当前用户可见的仓库列表 | `auth.token_expired` |
 | GET | `/api/repos/{id}` | 成员/Admin | 仓库详情与克隆信息 | `repo.not_found`、`perm.denied` |
-| POST | `/api/repos` | Admin | 创建裸仓库并安装 hooks；先装 hooks 再写库 | `repo.name_taken`、`repo.invalid_name` |
+| POST | `/api/repos` | Admin；Developer 视 `allowDeveloperCreateRepository` 而定 | 创建裸仓库并安装 hooks；先装 hooks 再写库。ReadOnly 一律拒绝 | `repo.name_taken`、`repo.invalid_name`、`repo.create_forbidden` |
 | DELETE | `/api/repos/{id}` | Admin | 置 `Deleting` → 拒绝新会话 → 等待独占锁（在途会话结束，最多 60s）→ 移入回收目录 → 删除数据库行；超时保持 `Deleting` 并报错 | `repo.not_found`、`repo.deleting` |
 | POST | `/api/repos/{id}/maintenance` | Admin | 置 `Maintaining` → 等待独占锁（最多 30s）→ `git gc` → 恢复 `Active`；超时则回滚状态并报错 | `repo.not_found`、`repo.locked` |
 | GET | `/api/repos/{id}/members` | Admin | 成员列表 | `repo.not_found` |
@@ -798,6 +806,15 @@ User 1 ─── n AuditEntry
 | DELETE | `/api/repos/{id}/members/{userId}` | Admin | 移除成员 | `repo.not_found` |
 | GET | `/api/repos/{id}/protection` | Admin | 保护分支列表 | `repo.not_found` |
 | PUT | `/api/repos/{id}/protection` | Admin | 覆盖保护分支列表 | `repo.not_found`、`validation.failed` |
+
+存储位置相关接口（全部 Admin）：
+
+| 方法 | 路径 | 说明 | 主要错误码 |
+|---|---|---|---|
+| GET | `/api/system/repository-storage` | 当前根目录、默认根目录、仍被放行的旧目录、待迁移仓库清单 | `auth.forbidden` |
+| GET | `/api/system/repository-storage/check?root=` | 探测目标目录可写性、可用空间与待迁移数量，不修改配置 | `auth.forbidden` |
+| PUT | `/api/system/repository-storage` | 切换根目录；`moveExisting=true` 时逐个仓库加独占锁后搬目录 | `repo.storage_invalid`、`repo.storage_unavailable` |
+| POST | `/api/system/repository-storage/retry` | 把上次没搬完的仓库继续搬到当前根目录 | `repo.storage_invalid` |
 
 ### 7.4 用户与审计
 
@@ -858,6 +875,7 @@ User 1 ─── n AuditEntry
 | `repo.not_found` | 404 | 仓库不存在 | 刷新仓库列表 |
 | `repo.name_taken` | 409 | 仓库名已存在（大小写不敏感） | 提示换名 |
 | `repo.invalid_name` | 400 | 仓库名不合法 | 展示命名规则 |
+| `repo.create_forbidden` | 403 | 服务器只允许管理员建仓 | 提示联系管理员 |
 | `repo.locked` | 409 | 仓库维护中，暂不接受推送 | 提示稍后重试 |
 | `repo.deleting` | 409 | 仓库正在删除 | 提示稍后刷新 |
 | `perm.denied` | 403 | 无仓库访问权限 | 提示联系管理员 |
@@ -909,7 +927,7 @@ User 1 ─── n AuditEntry
 | 用户 | 列表、创建、停用、重置密码、角色、公钥查看与吊销 |
 | 审计 | 过滤、分页、推送详情、拒绝原因 |
 | 客户端接入 | 客户端登录页三项填写值、本机可用局域网地址、部署检查清单、克隆地址示例、可复制的接入说明 |
-| 设置 | 路径、端口、开机自启、重新应用 SSH 配置、打开数据目录、备份、重置管理员密码、客户端接入地址 |
+| 设置 | 路径、端口、开机自启、仓库存储位置（查看/检查/迁移/继续迁移）、重新应用 SSH 配置、打开数据目录、备份、重置管理员密码、客户端接入地址 |
 
 界面使用 WPF-UI 的 `NavigationView`、`DataGrid`、`ContentDialog`；管理操作直接调用服务层，不经过 HTTP。
 
@@ -956,6 +974,7 @@ User 1 ─── n AuditEntry
 | 健康检查 | 1 分钟 | API、sshd、数据库可写性、磁盘余量、hooks 完整性 |
 | 日志清理 | 每次启动 + 每天 | 删除 7 天前的进程日志 |
 | 回收站清理 | 每天 | 删除 `trash\` 中超过 30 天的仓库 |
+| 存储位置自愈 | 启动时 | 先按名字修复“目录已搬、数据库未改”的 `DiskPath`，再把没搬完的仓库补搬到当前根目录；失败只记日志 |
 
 统计刷新使用后台线程，避免 UI 卡顿；`SizeBytes` 是估算值，界面标注“约”。维护任务异常退出时，下次启动把残留 `Maintaining` 复位为 `Active`。
 
@@ -974,7 +993,7 @@ User 1 ─── n AuditEntry
 界面基线为 SourceTree 风格的三栏工作区。Studio 与 Server 共用同一套主题（`LanGit.Ui` 项目），
 支持深色/浅色两种模式，两个界面右上角都有切换按钮，选择写入各自配置并在下次启动沿用。
 
-- `LanGit.Ui/Themes/Palette.xaml`：只放颜色（深色默认值，30 支画笔 + 2 支渐变）。
+- `LanGit.Ui/Themes/Palette.xaml`：只放颜色（深色默认值，33 支画笔 + 2 支渐变）。
 - `LanGit.Ui/Themes/Controls.xaml`：控件样式与矢量图标，颜色一律用 `DynamicResource` 引用调色板。
 - `LanGit.Ui/Theming/ThemeManager.cs`：切换主题时整体替换调色板字典，所有 `DynamicResource` 随之重新解析；
   之所以不用改写画笔颜色，是因为 WPF 在模板密封后会冻结画刷，就地改色对已实例化的控件无效。
@@ -989,7 +1008,10 @@ User 1 ─── n AuditEntry
   - 中栏标签页：
     - 工作区：变更列表（A/M/D/R/! 语义色标记 + 文件名/目录两行式 + 已暂存徽章）、
       全部暂存/取消全部、提交信息输入与提交按钮。
-    - 历史：提交列表（作者首字头像 + 短 SHA）与下方提交详情/差异面板。
+    - 历史：提交列表（作者首字头像 + 短 SHA）与下方三栏提交详情——左栏提交信息（信息、作者、时间、SHA、
+      变更文件数与增删统计），中栏变更文件（A/M/D/R 语义色标记 + 文件名/目录 + 该文件增删行数），
+      右栏该文件的文本差异（虚拟化逐行渲染，新增行 + 号与淡绿底，删除行 - 号与淡红底，行首带新旧行号）。
+      差异只按选中的文件按需读取，避免一次渲染整份提交补丁。
     - 分支：本地分支列表含领先/落后计数，双击切换、新建分支。
     - 服务器：服务端信息（地址、版本、SSH 通道、最低客户端）、仓库成员与保护分支、
       最近审计（仅管理员可见，非管理员不请求该接口）。
@@ -1072,6 +1094,9 @@ User 1 ─── n AuditEntry
 | 强制改密 | 登录后直接进入改密页，改密前不加载仓库 |
 | JWT 过期或被吊销 | 自动跳转登录页，保留服务器地址 |
 | 无仓库权限 | 仓库不出现在列表；直接访问返回 403 |
+| 本地仓库已配置 GitHub 远端 | 顶栏出现 GitHub 按钮，点击在浏览器打开仓库主页；禁用“发布到服务器”，仍可拉取/推送该 GitHub 远端 |
+| 本地仓库尚未配置远端 | “发布到服务器”可用：服务端建仓 → 本地新增远端 → 推送全部本地分支 |
+| 本地仓库无提交 | 拒绝发布并提示先提交 |
 | SSH 权限拒绝 | 展示服务端 `remote:` 原文 |
 | 保护分支拒绝 | 展示拒绝原因与目标分支；整单推送失败 |
 | 非快进 | 提示先拉取，提供“立即拉取”按钮 |
@@ -1101,6 +1126,8 @@ User 1 ─── n AuditEntry
 | 工作树（worktree） | 不支持 | 单工作目录 |
 | 仓库维护 | 服务端 | Studio 不执行 `git gc` |
 | 标签 | 只读展示 | 一期不提供标签管理 |
+| GitHub 远端 | 识别与跳转 | 只识别 `github.com`；不代管 GitHub 凭据，沿用本机 Git 的 ssh-agent/凭据管理器 |
+| 发布已有本地仓库 | 支持 | 服务端无同名仓库时由客户端建仓并推送全部本地分支 |
 
 ## 10. 发布与部署
 
@@ -1233,6 +1260,7 @@ Set-Service sshd -StartupType Automatic
 
 - WAL 模式下不能直接复制 `.db` 文件；使用 `VACUUM INTO` 或 SQLite 备份 API。
 - 仓库目录在停止 `sshd` 后复制；或在每个仓库执行 `git bundle --all`。
+- 仓库根目录可能已被迁移：以 `config.json` 的 `reposRoot` 与数据库各仓库的 `DiskPath` 为准备份，不能默认还在 `repos\` 下。
 - `data\spool\` 必须一并备份，避免故障期间未入库的审计丢失。
 - `secrets.dat` 受 DPAPI 机器绑定：恢复到新机器后需重新生成 JWT 密钥并重置密码，文档必须写明。
 - 回收目录保留 30 天；恢复步骤：停止 Server → 把 `trash\<repo>-<timestamp>.git` 移回 `repos\<name>.git` → 重新插入仓库记录与成员/保护规则 → 启动 Server 并运行 hooks 修复。一期不提供图形化恢复，文档必须给出命令级步骤。
@@ -1431,7 +1459,7 @@ Set-Service sshd -StartupType Automatic
 │   └── <repoId>\
 │       ├── pre-receive
 │       └── post-receive
-├── repos\
+├── repos\                       默认仓库根目录（可由 config.json 的 reposRoot 改到其他磁盘）
 │   └── <repoName>.git
 ├── logs\
 │   └── （旧版 Server 按天日志，新版本进程日志移到 exe 同级 logs）
@@ -1459,6 +1487,7 @@ Set-Service sshd -StartupType Automatic
 | Agent 日志上限 | 单日 10MB |
 | 回收目录保留 | 30 天 |
 | 仓库名规则 | `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`，大小写不敏感，结尾不得为点/空格，词干不得为设备名 |
+| 仓库存储根目录 | `%ProgramData%\LanGit\repos`，可在设置页改到其他磁盘并迁移 |
 | 单页上限 | 100 |
 
 ## 附录 C. ADR 索引

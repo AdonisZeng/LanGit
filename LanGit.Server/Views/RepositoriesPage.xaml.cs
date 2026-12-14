@@ -224,7 +224,10 @@ public partial class RepositoriesPage : System.Windows.Controls.UserControl, IRe
 
         try
         {
-            var path = System.IO.Path.Combine(App.Settings.Paths.ReposDir, repo.Name + ".git");
+            // 仓库可能已被迁移到自定义存储位置，必须按库里的真实路径打开，不能假定在默认根目录下。
+            var path = string.IsNullOrWhiteSpace(repo.DiskPath)
+                ? System.IO.Path.Combine(App.Settings.Paths.ReposDir, repo.Name + ".git")
+                : repo.DiskPath;
             Process.Start("explorer.exe", path);
         }
         catch (Exception ex)

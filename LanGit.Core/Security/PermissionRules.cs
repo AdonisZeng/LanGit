@@ -63,6 +63,26 @@ public static class PermissionRules
     }
 
     /// <summary>
+    /// 新建仓库（含客户端“发布本地仓库”）。
+    /// Admin 始终允许；Developer 由服务端开关决定；ReadOnly 一律拒绝——
+    /// 否则只读账号可以靠建仓把自己写成该仓库的 Maintainer，绕开成员级别上限。
+    /// </summary>
+    public static bool CanCreateRepository(string? role, bool allowDeveloperCreateRepository)
+    {
+        if (IsAdmin(role))
+        {
+            return true;
+        }
+
+        if (string.Equals(role, nameof(UserRole.Developer), StringComparison.OrdinalIgnoreCase))
+        {
+            return allowDeveloperCreateRepository;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// ReadOnly 全局角色只能被授予 Read 成员级别；返回错误文本表示不允许。
     /// </summary>
     public static string? ValidateMemberGrant(string? role, string? access)

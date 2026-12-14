@@ -28,6 +28,12 @@ public static class LanGitConstants
     /// <summary>仓库默认分支。</summary>
     public const string DefaultBranch = "main";
 
+    /// <summary>客户端识别 GitHub 远端时匹配的站点主机名。</summary>
+    public const string GitHubHost = "github.com";
+
+    /// <summary>客户端在服务端建仓时，发起者自动获得的成员级别。</summary>
+    public const string PublishOwnerAccess = "Maintainer";
+
     /// <summary>每个用户最多允许的启用公钥数量。</summary>
     public const int MaxActiveKeysPerUser = 10;
 
@@ -108,6 +114,15 @@ public static class ApiErrorCodes
 
     /// <summary>仓库正在删除。</summary>
     public const string RepoDeleting = "repo.deleting";
+
+    /// <summary>当前角色不能新建仓库。</summary>
+    public const string RepoCreateForbidden = "repo.create_forbidden";
+
+    /// <summary>仓库存储位置不合法。与已有目录嵌套、与当前根目录相同等。</summary>
+    public const string RepoStorageInvalid = "repo.storage_invalid";
+
+    /// <summary>仓库存储位置不可用：创建失败或不可写。</summary>
+    public const string RepoStorageUnavailable = "repo.storage_unavailable";
 
     /// <summary>无仓库访问权限。</summary>
     public const string PermDenied = "perm.denied";

@@ -101,12 +101,27 @@ public sealed partial class RepositoryService
         return ToDto(repository, access);
     }
 
-    /// <summary>创建裸仓库、外置 hooks、默认保护分支与数据库记录。</summary>
+    /// <summary>
+    /// 新建仓库，并把发起者设为该仓库的 Maintainer。
+    /// 管理员建仓不受限制；开发者建仓用于把本地已有仓库发布到服务端，
+    /// 授予 Maintainer 是必需的——空仓库首推只能推默认分支，Write 级别推不上去。
+    /// 是否允许开发者建仓由 <see cref="LanServerConfig.AllowDeveloperCreateRepository"/> 决定；
+    /// 只读账号不参与建仓，否则它能借建仓把自己提升为 Maintainer。
+    /// </summary>
     public async Task<RepositoryDto> CreateAsync(
         User actor,
         CreateRepositoryRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (!PermissionRules.CanCreateRepository(actor.Role, _settings.Config.AllowDeveloperCreateRepository))
+        {
+            throw ApiException.Forbidden(
+                ApiErrorCodes.RepoCreateForbidden,
+                string.Equals(actor.Role, nameof(UserRole.ReadOnly), StringComparison.OrdinalIgnoreCase)
+                    ? "只读账号不能新建仓库。"
+                    : "当前服务器只允许管理员新建仓库，请联系管理员。");
+        }
+
         if (!RepoName.TryNormalize(request.Name, out var name, out var nameError))
         {
             throw new ApiException(400, ApiErrorCodes.RepoInvalidName, nameError!);
@@ -138,9 +153,20 @@ public sealed partial class RepositoryService
         }
 
         var diskPath = RepoName.BuildRepoPath(_paths.ReposDir, name);
-        if (Directory.Exists(diskPath))
+
+        // 存储位置可迁移：旧位置可能还留着尚未搬走的同名裸仓库，必须一并拦住，
+        // 否则会出现两份同名仓库、SSH 按名字解析到其中之一的分裂状态。
+        foreach (var root in _paths.RepoRoots)
         {
-            throw ApiException.Conflict(ApiErrorCodes.RepoNameTaken, "仓库目录已存在。");
+            var candidate = RepoName.BuildRepoPath(root, name);
+            if (Directory.Exists(candidate))
+            {
+                throw ApiException.Conflict(
+                    ApiErrorCodes.RepoNameTaken,
+                    string.Equals(root, _paths.ReposDir, StringComparison.OrdinalIgnoreCase)
+                        ? "仓库目录已存在。"
+                        : "仓库目录已存在于旧存储位置：" + candidate + "，请先完成存储迁移。");
+            }
         }
 
         Directory.CreateDirectory(_paths.ReposDir);
@@ -200,6 +226,13 @@ public sealed partial class RepositoryService
         }
 
         _db.Entry(repository).State = EntityState.Detached;
+
+        // 管理员无需成员关系即可访问全部仓库，只有开发者需要显式授权。
+        if (!PermissionRules.IsAdmin(actor.Role))
+        {
+            await GrantOwnerAccessAsync(repository.Id, actor, cancellationToken).ConfigureAwait(false);
+        }
+
         await _audit.WriteAsync(
                 AuditAction.RepoCreate,
                 AuditResult.Success,
@@ -255,7 +288,12 @@ public sealed partial class RepositoryService
         {
             if (Directory.Exists(repository.DiskPath))
             {
-                Directory.Move(repository.DiskPath, trashTarget);
+                // 仓库可能已在别的磁盘上，回收目录与它未必同卷，必须走跨卷安全搬运。
+                var warning = Infrastructure.DirectoryMover.Move(repository.DiskPath, trashTarget);
+                if (warning is not null)
+                {
+                    _settings.Logger.Warn(warning);
+                }
             }
         }
         catch (Exception ex)
@@ -320,11 +358,12 @@ public sealed partial class RepositoryService
         }
 
         var gitPath = _settings.ResolveGitPath();
+        var diskPath = ResolveDiskPath(repository);
         try
         {
             var result = await Infrastructure.ShellRunner.RunAsync(
                     gitPath,
-                    new[] { "-C", repository.DiskPath, "gc", "--prune=now" },
+                    new[] { "-C", diskPath, "gc", "--prune=now" },
                     300000,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -539,7 +578,8 @@ public sealed partial class RepositoryService
         {
             try
             {
-                var size = await Task.Run(() => CalculateDirectorySize(repository.DiskPath), cancellationToken)
+                var diskPath = ResolveDiskPath(repository);
+                var size = await Task.Run(() => CalculateDirectorySize(diskPath), cancellationToken)
                     .ConfigureAwait(false);
                 repository.SizeBytes = size;
 
@@ -547,7 +587,7 @@ public sealed partial class RepositoryService
                 {
                     var result = await Infrastructure.ShellRunner.RunAsync(
                             gitPath,
-                            new[] { "-C", repository.DiskPath, "log", "-1", "--format=%cI", "--all" },
+                            new[] { "-C", diskPath, "log", "-1", "--format=%cI", "--all" },
                             15000,
                             cancellationToken)
                         .ConfigureAwait(false);
@@ -560,6 +600,44 @@ public sealed partial class RepositoryService
             {
                 _settings.Logger.Warn($"刷新仓库 {repository.Name} 统计失败：{ex.Message}");
             }
+        }
+
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 把建仓发起者设为该仓库的 Maintainer。空仓库首推必须是默认分支，
+    /// 而 Write 级别只能推默认分支之外的分支会被拒绝，因此发布者至少要是 Maintainer。
+    /// 授予前过一遍 <see cref="PermissionRules.ValidateMemberGrant"/>：角色不允许 Maintainer 时
+    /// 降级为 Read，保证“角色上限”这条不变式在服务端始终成立，而不只依赖入口处的拦截。
+    /// </summary>
+    private async Task GrantOwnerAccessAsync(
+        int repositoryId,
+        User actor,
+        CancellationToken cancellationToken)
+    {
+        var access = PermissionRules.ValidateMemberGrant(actor.Role, LanGitConstants.PublishOwnerAccess) is null
+            ? LanGitConstants.PublishOwnerAccess
+            : nameof(RepoAccess.Read);
+
+        var existing = await _db.RepoMembers
+            .FirstOrDefaultAsync(
+                x => x.RepositoryId == repositoryId && x.UserId == actor.Id,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (existing is null)
+        {
+            _db.RepoMembers.Add(new RepoMember
+            {
+                RepositoryId = repositoryId,
+                UserId = actor.Id,
+                Access = access,
+                CreatedAt = LanTime.NowText(),
+            });
+        }
+        else
+        {
+            existing.Access = access;
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -593,7 +671,8 @@ public sealed partial class RepositoryService
             cloneUrl,
             repository.SizeBytes,
             repository.LastCommitAt,
-            repository.CreatedAt);
+            repository.CreatedAt,
+            repository.DiskPath);
     }
 
     private async Task<Repository> EnsureRepositoryExistsAsync(
@@ -615,30 +694,23 @@ public sealed partial class RepositoryService
     /// 以独占方式打开会话锁，等待在途 Agent 会话结束。
     /// 返回 null 表示超时；调用方必须继续维持 Deleting/Maintaining 状态。
     /// </summary>
-    private async Task<FileStream?> AcquireExclusiveLockAsync(
+    private Task<FileStream?> AcquireExclusiveLockAsync(
         int repositoryId,
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(_paths.LocksDir);
-        var lockPath = Path.Combine(
-            _paths.LocksDir,
-            repositoryId.ToString(CultureInfo.InvariantCulture) + ".lock");
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            }
-            catch (IOException)
-            {
-                await Task.Delay(250, cancellationToken).ConfigureAwait(false);
-            }
-        }
+        return RepositoryLock.TryAcquireExclusiveAsync(_paths.LocksDir, repositoryId, timeout, cancellationToken);
+    }
 
-        return null;
+    /// <summary>
+    /// 取仓库的真实落盘目录：优先用库里的 DiskPath，为空时回退到当前仓库根目录 + 仓库名。
+    /// 存储位置可迁移，任何拼接都要以 DiskPath 为准，不能假定它一定在当前根目录下。
+    /// </summary>
+    private string ResolveDiskPath(Repository repository)
+    {
+        return string.IsNullOrWhiteSpace(repository.DiskPath)
+            ? RepoName.BuildRepoPath(_paths.ReposDir, repository.Name)
+            : repository.DiskPath;
     }
 
     private static long CalculateDirectorySize(string directory)

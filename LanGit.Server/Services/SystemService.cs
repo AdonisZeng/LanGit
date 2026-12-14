@@ -65,10 +65,12 @@ public sealed class SystemService
                 cancellationToken)
             .ConfigureAwait(false);
 
+        // 磁盘余量按仓库实际落盘位置统计：仓库根目录可能已被迁移到其他磁盘，
+        // 只看 %ProgramData% 所在卷会给出误导性的结论。
         long freeBytes = 0;
         try
         {
-            var root = Path.GetPathRoot(_settings.Paths.Root);
+            var root = Path.GetPathRoot(_settings.Paths.ReposDir);
             if (!string.IsNullOrWhiteSpace(root))
             {
                 freeBytes = new DriveInfo(root).AvailableFreeSpace;

@@ -154,7 +154,8 @@ internal sealed class HookContext
         }
 
         var fullGitDir = Path.GetFullPath(gitDir);
-        if (!RepoName.IsUnderRoot(config.RepoRoot, fullGitDir))
+        // 仓库存储位置可迁移，旧位置与新位置可能同时存在仓库，必须按根目录集合校验。
+        if (!RepoName.IsUnderAnyRoot(config.GetRepoRoots(), fullGitDir))
         {
             AgentLog.Warn($"GIT_DIR 越界：{fullGitDir}");
             return null;

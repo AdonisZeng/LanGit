@@ -39,14 +39,17 @@ public sealed class RepositoriesController : ControllerBase
         return Ok(await _repos.GetAsync(user, id, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>创建仓库。</summary>
+    /// <summary>
+    /// 创建仓库。管理员可建任意仓库；开发者建仓用于把本地已有仓库发布到服务端，
+    /// 是否放行由服务端配置 config.json 的 AllowDeveloperCreateRepository 决定。
+    /// </summary>
     [HttpPost]
     public async Task<ActionResult<RepositoryDto>> Create(
         [FromBody] CreateRepositoryRequest request,
         CancellationToken cancellationToken)
     {
-        var admin = await _current.GetAdminAsync(cancellationToken).ConfigureAwait(false);
-        var repo = await _repos.CreateAsync(admin, request, cancellationToken).ConfigureAwait(false);
+        var actor = await _current.GetRequiredAsync(cancellationToken).ConfigureAwait(false);
+        var repo = await _repos.CreateAsync(actor, request, cancellationToken).ConfigureAwait(false);
         return CreatedAtAction(nameof(Get), new { id = repo.Id }, repo);
     }
 

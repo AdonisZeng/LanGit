@@ -21,7 +21,8 @@ public sealed class GitOperationException : Exception
 
 /// <summary>
 /// 基于 git.exe 的网络操作封装（clone / fetch / pull / push）。
-/// 客户端托管生成 RSA 密钥，通过 GIT_SSH_COMMAND 指定私钥与 known_hosts。
+/// 访问本局域网服务端时，客户端托管生成 RSA 密钥，通过 GIT_SSH_COMMAND 指定私钥与 known_hosts；
+/// 访问 GitHub 等外部远端时不做任何注入，沿用用户自己的 ssh-agent 与凭据管理器。
 /// </summary>
 public sealed partial class GitCli
 {
@@ -143,36 +144,50 @@ public sealed partial class GitCli
         await RunAsync(
                 new[] { "clone", "--progress", "--", url, targetPath },
                 workingDirectory: null,
+                useLanGitIdentity: true,
                 progress,
                 cancellationToken)
             .ConfigureAwait(false);
     }
 
-    /// <summary>拉取并合并当前分支。</summary>
-    public async Task PullAsync(
+    /// <summary>
+    /// 从指定远端拉取并合并当前分支。
+    /// 优先使用本地上游配置：本地分支名与远端分支名不一致时（本地 dev 跟踪 origin/develop），
+    /// 强行按同名分支拉取会报“找不到远端引用”。只有在分支没有上游时才退回显式
+    /// remote/branch —— 那正是刚发布上来、还没设置上游的场景。
+    /// </summary>
+    public Task PullAsync(
         string repositoryPath,
         string branch,
+        string remoteName,
+        bool useLanGitIdentity,
         IProgress<GitProgress>? progress,
         CancellationToken cancellationToken = default)
     {
+        var arguments = HasUpstream(repositoryPath)
+            ? new[] { "pull", "--no-rebase", "--progress" }
+            : new[] { "pull", "--no-rebase", "--progress", remoteName, branch };
+        return RunAsync(
+            arguments,
+            repositoryPath,
+            useLanGitIdentity,
+            progress,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// 当前分支是否配置了上游。只读本地配置，不做任何网络访问。
+    /// </summary>
+    private static bool HasUpstream(string repositoryPath)
+    {
         try
         {
-            await RunAsync(
-                    new[] { "pull", "--no-rebase", "--progress" },
-                    repositoryPath,
-                    progress,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            return !string.IsNullOrWhiteSpace(GitLocal.GetUpstreamRemoteName(repositoryPath));
         }
-        catch (GitOperationException ex) when (ex.Message.Contains("上游", StringComparison.Ordinal)
-                                              || ex.Message.Contains("tracking", StringComparison.OrdinalIgnoreCase))
+        catch
         {
-            await RunAsync(
-                    new[] { "pull", "--no-rebase", "--progress", "origin", branch },
-                    repositoryPath,
-                    progress,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            // 读取失败时按“没有上游”处理：显式指定 remote/branch 至少能把刚发布的仓库拉下来。
+            return false;
         }
     }
 
@@ -180,22 +195,46 @@ public sealed partial class GitCli
     public Task PushAsync(
         string repositoryPath,
         string branch,
+        string remoteName,
+        bool useLanGitIdentity,
         IProgress<GitProgress>? progress,
         CancellationToken cancellationToken = default)
     {
         return RunAsync(
-            new[] { "push", "--progress", "-u", "origin", branch },
+            new[] { "push", "--progress", "-u", remoteName, branch },
             repositoryPath,
+            useLanGitIdentity,
+            progress,
+            cancellationToken);
+    }
+
+    /// <summary>推送全部本地分支（不含标签），用于把已有仓库整体发布到服务器。</summary>
+    public Task PushAllBranchesAsync(
+        string repositoryPath,
+        string remoteName,
+        bool useLanGitIdentity,
+        IProgress<GitProgress>? progress,
+        CancellationToken cancellationToken = default)
+    {
+        return RunAsync(
+            new[] { "push", "--progress", "--all", remoteName },
+            repositoryPath,
+            useLanGitIdentity,
             progress,
             cancellationToken);
     }
 
     /// <summary>静默抓取远程引用，用于刷新领先/落后统计。</summary>
-    public Task FetchAsync(string repositoryPath, CancellationToken cancellationToken = default)
+    public Task FetchAsync(
+        string repositoryPath,
+        string remoteName,
+        bool useLanGitIdentity,
+        CancellationToken cancellationToken = default)
     {
         return RunAsync(
-            new[] { "fetch", "--prune", "--quiet", "origin" },
+            new[] { "fetch", "--prune", "--quiet", remoteName },
             repositoryPath,
+            useLanGitIdentity,
             progress: null,
             cancellationToken);
     }
@@ -261,10 +300,15 @@ public sealed partial class GitCli
         return text.Length > 4000 ? text[..4000] : text;
     }
 
-    /// <summary>执行 Git 并读取输出；失败时抛出已翻译的异常。</summary>
-    private async Task RunAsync(
+    /// <summary>
+    /// 执行 Git 并读取输出；失败时抛出已翻译的异常。
+    /// useLanGitIdentity 为 true 时注入客户端托管的私钥与 known_hosts 并禁止交互；
+    /// 访问 GitHub 等外部远端时为 false，交给用户自己的 ssh-agent 与凭据管理器。
+    /// </summary>
+    private async Task<string> RunAsync(
         IReadOnlyList<string> arguments,
         string? workingDirectory,
+        bool useLanGitIdentity,
         IProgress<GitProgress>? progress,
         CancellationToken cancellationToken)
     {
@@ -293,9 +337,14 @@ public sealed partial class GitCli
             startInfo.WorkingDirectory = workingDirectory;
         }
 
-        startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
-        startInfo.Environment["GCM_INTERACTIVE"] = "never";
-        if (File.Exists(_privateKeyPath))
+        if (useLanGitIdentity)
+        {
+            // 只对局域网服务端禁用交互式凭据，避免外部远端的凭据管理器被误禁。
+            startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            startInfo.Environment["GCM_INTERACTIVE"] = "never";
+        }
+
+        if (useLanGitIdentity && File.Exists(_privateKeyPath))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_knownHostsPath)!);
             if (!File.Exists(_knownHostsPath))
@@ -360,6 +409,7 @@ public sealed partial class GitCli
         }
 
         AppLog.Info("git 成功：" + string.Join(' ', arguments));
+        return output.ToString();
     }
 
     /// <summary>逐行读取输出并上报百分比进度。</summary>

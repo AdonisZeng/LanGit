@@ -129,7 +129,8 @@ public sealed class AuthService
             _settings.Config.SshPort,
             _settings.Config.SshUser,
             _settings.Config.SshConfigured,
-            LanGit.Shared.Diagnostics.AppLog.Directory);
+            LanGit.Shared.Diagnostics.AppLog.Directory,
+            _settings.Config.AllowDeveloperCreateRepository);
     }
 
     /// <summary>签发 HS256 JWT，包含 sub、name、role 与 ver。</summary>

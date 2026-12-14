@@ -144,6 +144,21 @@ public sealed class ApiClient : IDisposable
             cancellationToken);
     }
 
+    /// <summary>
+    /// 在服务端新建仓库。管理员可建任意仓库；开发者建仓用于把本地仓库发布上来，
+    /// 服务端会把发起者设为该仓库的 Maintainer。
+    /// </summary>
+    public Task<RepositoryDto> CreateRepositoryAsync(
+        CreateRepositoryRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var message = new HttpRequestMessage(HttpMethod.Post, "api/repos")
+        {
+            Content = JsonContent.Create(request),
+        };
+        return SendAsync<RepositoryDto>(message, cancellationToken);
+    }
+
     /// <summary>获取系统信息。</summary>
     public Task<SystemInfoDto> GetSystemInfoAsync(CancellationToken cancellationToken = default)
     {

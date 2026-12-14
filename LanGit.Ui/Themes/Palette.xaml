@@ -34,6 +34,10 @@
     <SolidColorBrush x:Key="Info" Color="#57B6F7" />
     <SolidColorBrush x:Key="Purple" Color="#A78BFA" />
     <SolidColorBrush x:Key="WarningSoft" Color="#2A1F0E" />
+    <SolidColorBrush x:Key="DiffAddedBg" Color="#132A20" />
+    <SolidColorBrush x:Key="DiffAddedBorder" Color="#1E4A33" />
+    <SolidColorBrush x:Key="DiffRemovedBg" Color="#2C171C" />
+    <SolidColorBrush x:Key="DiffRemovedBorder" Color="#4A2431" />
     <SolidColorBrush x:Key="ScrollThumb" Color="#3A4763" />
     <SolidColorBrush x:Key="ScrollThumbHover" Color="#4E5E80" />
     <SolidColorBrush x:Key="HeroStart" Color="#101830" />

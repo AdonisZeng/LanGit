@@ -109,12 +109,31 @@ public sealed class BackgroundTaskService : BackgroundService
                     stoppingToken)
                 .ConfigureAwait(false);
 
+            // 仓库存储迁移可能在上次退出时被打断：先按名字把错位的 DiskPath 修回来，
+            // 再把没搬完的仓库搬到当前根目录。任何失败都只记日志，不阻断服务启动。
+            var storage = scope.ServiceProvider.GetRequiredService<RepositoryStorageService>();
+            var repaired = await storage.RepairMissingPathsAsync(stoppingToken).ConfigureAwait(false);
+            if (repaired > 0)
+            {
+                _logger.Warn($"已按同名目录修复 {repaired} 个仓库的落盘路径。");
+            }
+
+            var moved = await storage.RetryPendingAsync(stoppingToken).ConfigureAwait(false);
+            if (moved > 0)
+            {
+                _logger.Info($"启动时补搬 {moved} 个仓库到当前存储位置。");
+            }
+
             var repositoryService = scope.ServiceProvider.GetRequiredService<RepositoryService>();
             var hooks = scope.ServiceProvider.GetRequiredService<HookService>();
             foreach (var id in await repositoryService.GetAllIdsAsync(stoppingToken).ConfigureAwait(false))
             {
                 await hooks.EnsureAsync(id, stoppingToken).ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

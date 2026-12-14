@@ -39,6 +39,12 @@ public sealed class StudioConfig
     /// <summary>界面主题：Dark 或 Light；为空按 Dark 处理。</summary>
     public string Theme { get; set; } = "Dark";
 
+    /// <summary>
+    /// 上次发布本地仓库时创建的远端名（通常是 lanssh）。
+    /// 仓库已有 GitHub 远端时用它避免 push/pull 误走 GitHub。
+    /// </summary>
+    public string PreferredRemoteName { get; set; } = string.Empty;
+
     /// <summary>深拷贝，避免对话框取消时污染全局配置。</summary>
     public StudioConfig Clone()
     {
@@ -53,6 +59,7 @@ public sealed class StudioConfig
             SshPrivateKeyPath = SshPrivateKeyPath,
             SshPublicKeyPath = SshPublicKeyPath,
             Theme = Theme,
+            PreferredRemoteName = PreferredRemoteName,
         };
     }
 }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using WinForms = System.Windows.Forms;
 using LanGit.Core.Paths;
 using LanGit.Server.Data;
 using LanGit.Server.Services;
@@ -44,12 +45,197 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
         SshUserBox.Text = config.SshUser;
         GitPathBox.Text = config.GitPath;
         AutoStartCheck.IsChecked = config.AutoStart;
+        AllowDeveloperCreateCheck.IsChecked = config.AllowDeveloperCreateRepository;
         LogDirectoryText.Text = string.IsNullOrWhiteSpace(AppLog.Directory)
             ? "日志目录尚未初始化。"
             : "当前日志文件：" + AppLog.CurrentFile;
         ClientAddressBox.Text = ClientGuideBuilder.PrimaryAddress(
             ClientGuideBuilder.LanAddresses(),
             Environment.MachineName) + ":" + config.ApiPort;
+        ReposRootBox.Text = App.Settings.Paths.ReposDir;
+        _ = RefreshStorageStatusAsync();
+    }
+
+    /// <summary>
+    /// 刷新存储位置概览：当前根目录、待迁移仓库与仍被放行的旧目录。
+    /// </summary>
+    /// <param name="keepExisting">
+    /// 为 true 时把概览追加到已有文本之前，而不是覆盖它。
+    /// 迁移刚结束时 <see cref="StorageStatusText"/> 里是逐仓库的成败原因，这类信息不能一闪而过。
+    /// </param>
+    private async Task RefreshStorageStatusAsync(bool keepExisting = false)
+    {
+        try
+        {
+            // API 未启动（端口被占用等）时 Services 为空，这里不能抛异常打断页面加载。
+            if (App.Services is null)
+            {
+                if (!keepExisting)
+                {
+                    StorageStatusText.Text = "服务尚未初始化，暂时无法读取存储位置。";
+                }
+
+                return;
+            }
+
+            using var scope = App.Services.CreateScope();
+            var storage = scope.ServiceProvider.GetRequiredService<RepositoryStorageService>();
+            var pending = await storage.GetPendingAsync().ConfigureAwait(true);
+            var text = $"当前根目录：{storage.CurrentRoot}；待迁移仓库：{pending.Count} 个。";
+            if (storage.LegacyRoots.Count > 0)
+            {
+                text += Environment.NewLine + "仍被放行的旧目录：" + string.Join("；", storage.LegacyRoots);
+            }
+
+            StorageStatusText.Text = keepExisting && StorageStatusText.Text.Length > 0
+                ? text + Environment.NewLine + StorageStatusText.Text
+                : text;
+        }
+        catch (Exception ex)
+        {
+            if (!keepExisting)
+            {
+                StorageStatusText.Text = "读取存储位置失败：" + ex.Message;
+            }
+        }
+    }
+
+    /// <summary>选择新的仓库根目录。</summary>
+    private void BrowseStorage_Click(object sender, RoutedEventArgs e)
+    {
+        using var dialog = new WinForms.FolderBrowserDialog
+        {
+            Description = "选择裸仓库的存放目录（建议使用独立数据盘）",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = true,
+        };
+        if (Directory.Exists(ReposRootBox.Text))
+        {
+            dialog.SelectedPath = ReposRootBox.Text;
+        }
+
+        if (dialog.ShowDialog() == WinForms.DialogResult.OK)
+        {
+            ReposRootBox.Text = dialog.SelectedPath;
+        }
+    }
+
+    /// <summary>检查目标位置：可写性、可用空间与待迁移数量，不修改任何配置。</summary>
+    private async void CheckStorage_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            using var scope = App.Services!.CreateScope();
+            var storage = scope.ServiceProvider.GetRequiredService<RepositoryStorageService>();
+            var check = await storage.ProbeAsync(ReposRootBox.Text.Trim()).ConfigureAwait(true);
+            var lines = new List<string>
+            {
+                "当前根目录：" + check.CurrentRoot,
+                "目标位置：" + check.Target,
+                check.TargetWritable ? "目标位置可写：是" : "目标位置可写：否",
+                "目标磁盘可用空间：" + FormatBytes(check.TargetFreeBytes),
+                "仓库总数：" + check.RepositoryCount + "，待迁移：" + check.PendingCount,
+            };
+            if (!check.SourceExists)
+            {
+                lines.Add("当前根目录不存在，历史仓库可能已被手工搬走。");
+            }
+
+            if (!string.IsNullOrWhiteSpace(check.Detail))
+            {
+                lines.Add(check.Detail);
+            }
+
+            StorageStatusText.Text = string.Join(Environment.NewLine, lines);
+        }
+        catch (Exception ex)
+        {
+            StorageStatusText.Text = "检查失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>把仓库根目录切到输入框中的位置，并把已有仓库搬过去。</summary>
+    private async void MigrateStorage_Click(object sender, RoutedEventArgs e)
+    {
+        var target = ReposRootBox.Text.Trim();
+        if (MessageBox.Show(
+                "将把仓库存储位置切换到：" + target + Environment.NewLine
+                + "已有裸仓库会逐个搬到新位置；有在途 Git 会话的仓库最多等待 30 秒，超时则保留在原位置。是否继续？",
+                "迁移仓库存储位置",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            StorageStatusText.Text = "正在迁移，请勿关闭程序...";
+            // 跨卷迁移是大文件复制，放到线程池执行，避免界面假死。
+            var result = await App.WithScopeAsync(async services =>
+            {
+                var storage = services.GetRequiredService<RepositoryStorageService>();
+                var admin = await services.GetRequiredService<UserService>()
+                                .FindFirstEnabledAdminAsync().ConfigureAwait(true)
+                            ?? throw new InvalidOperationException("未找到启用的管理员。");
+                return await Task.Run(() => storage.MigrateAsync(admin, target, moveExisting: true))
+                    .ConfigureAwait(true);
+            }).ConfigureAwait(true);
+
+            var lines = new List<string>(result.Messages)
+            {
+                $"已迁移 {result.Moved} 个，保留原位置 {result.Preserved} 个。",
+            };
+            foreach (var item in result.Items.Where(x => !x.Moved))
+            {
+                lines.Add($"· {item.Name}：{item.Error}");
+            }
+
+            StorageStatusText.Text = string.Join(Environment.NewLine, lines);
+            ReposRootBox.Text = result.Target;
+
+            // 概览追加在结果之前，保留逐仓库的失败原因。
+            await RefreshStorageStatusAsync(keepExisting: true).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            StorageStatusText.Text = "迁移失败：" + ex.Message;
+            MessageBox.Show(ex.Message, "迁移失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>把上次没搬完的仓库继续搬到当前根目录。</summary>
+    private async void RetryStorage_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var moved = await App.WithScopeAsync(async services =>
+                await services.GetRequiredService<RepositoryStorageService>()
+                    .RetryPendingAsync().ConfigureAwait(true)).ConfigureAwait(true);
+            StorageStatusText.Text = moved == 0
+                ? "没有待迁移的仓库。"
+                : $"已补搬 {moved} 个仓库到当前存储位置。";
+            await RefreshStorageStatusAsync(keepExisting: true).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            StorageStatusText.Text = "继续迁移失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>把字节数格式化为便于阅读的单位。</summary>
+    private static string FormatBytes(long bytes)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double size = bytes;
+        var unit = 0;
+        while (size >= 1024 && unit < units.Length - 1)
+        {
+            size /= 1024;
+            unit++;
+        }
+
+        return unit == 0 ? bytes + " B" : $"{size:0.0} {units[unit]}";
     }
 
     /// <summary>复制客户端应填写的服务器地址。</summary>
@@ -105,6 +291,7 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
             config.SshPort = sshPort;
             config.SshUser = sshUser;
             config.GitPath = GitPathBox.Text.Trim();
+            config.AllowDeveloperCreateRepository = AllowDeveloperCreateCheck.IsChecked == true;
             await App.Settings.SaveConfigAsync().ConfigureAwait(true);
             StatusText.Text = "配置已保存。API 端口/绑定地址的修改需要重启程序生效。";
             DetailText.Text = localOnly

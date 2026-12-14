@@ -26,6 +26,7 @@ public static class ThemeColors
         textPrimary: "E7ECF6", textSecondary: "9AA6BF", textMuted: "66718B",
         success: "3DD68C", warning: "F5B544", danger: "F2707D", dangerSoft: "2A1620", dangerBorder: "4A2431",
         info: "57B6F7", purple: "A78BFA", warningSoft: "2A1F0E",
+        diffAddedBg: "132A20", diffAddedBorder: "1E4A33", diffRemovedBg: "2C171C", diffRemovedBorder: "4A2431",
         scrollThumb: "3A4763", scrollThumbHover: "4E5E80", heroStart: "101830", heroEnd: "0B0F19");
 
     /// <summary>浅色调色板。键与深色一一对应。</summary>
@@ -36,6 +37,7 @@ public static class ThemeColors
         textPrimary: "101728", textSecondary: "3C475C", textMuted: "5A6478",
         success: "16A34A", warning: "B45309", danger: "DC2626", dangerSoft: "FDECEC", dangerBorder: "F6C9C9",
         info: "0D7FD6", purple: "7C3AED", warningSoft: "FEF6E7",
+        diffAddedBg: "E6F7EC", diffAddedBorder: "B7E4C7", diffRemovedBg: "FDECEC", diffRemovedBorder: "F6C9C9",
         scrollThumb: "C7D1E3", scrollThumbHover: "A9B8D4", heroStart: "FFFFFF", heroEnd: "EEF2FB");
 
     private static IReadOnlyDictionary<string, Color> Build(
@@ -45,6 +47,7 @@ public static class ThemeColors
         string textPrimary, string textSecondary, string textMuted,
         string success, string warning, string danger, string dangerSoft, string dangerBorder,
         string info, string purple, string warningSoft,
+        string diffAddedBg, string diffAddedBorder, string diffRemovedBg, string diffRemovedBorder,
         string scrollThumb, string scrollThumbHover, string heroStart, string heroEnd)
     {
         return new Dictionary<string, Color>(StringComparer.Ordinal)
@@ -74,6 +77,10 @@ public static class ThemeColors
             ["Info"] = Hex(info),
             ["Purple"] = Hex(purple),
             ["WarningSoft"] = Hex(warningSoft),
+            ["DiffAddedBg"] = Hex(diffAddedBg),
+            ["DiffAddedBorder"] = Hex(diffAddedBorder),
+            ["DiffRemovedBg"] = Hex(diffRemovedBg),
+            ["DiffRemovedBorder"] = Hex(diffRemovedBorder),
             ["ScrollThumb"] = Hex(scrollThumb),
             ["ScrollThumbHover"] = Hex(scrollThumbHover),
             ["HeroStart"] = Hex(heroStart),

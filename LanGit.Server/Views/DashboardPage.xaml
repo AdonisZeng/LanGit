@@ -47,21 +47,6 @@
 
             <Border Style="{StaticResource Card}" Margin="0,0,0,12">
                 <StackPanel>
-                    <TextBlock Text="客户端怎么连（复制给同事）" Style="{StaticResource SectionHeader}" Margin="0,0,0,10" />
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="复制地址"
-                                Click="CopyClientAddress_Click" Margin="8,0,0,0" />
-                        <Button DockPanel.Dock="Right" Style="{StaticResource GhostButton}" Content="打开接入指引"
-                                Click="OpenGuide_Click" />
-                        <TextBox x:Name="ClientAddressBox" IsReadOnly="True" FontFamily="{StaticResource MonoFont}" />
-                    </DockPanel>
-                    <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,8,0,0"
-                               Text="这就是客户端登录页“服务器地址”一栏要填的内容；用户名用“用户”页里的 LanGit 账号，密码由该账号提供。SSH 端口只在克隆地址中使用，不填在这里。" />
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource Card}" Margin="0,0,0,12">
-                <StackPanel>
                     <TextBlock Text="健康检查" Style="{StaticResource SectionHeader}" Margin="0,0,0,8" />
                     <TextBlock x:Name="HealthText" TextWrapping="Wrap" Text="尚未检查。"
                                Foreground="{DynamicResource TextSecondary}" />

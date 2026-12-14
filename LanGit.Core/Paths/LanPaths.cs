@@ -18,10 +18,66 @@ public sealed class LanPaths
     public LanPaths(string? root = null)
     {
         Root = string.IsNullOrWhiteSpace(root) ? DefaultRoot : Path.GetFullPath(root);
+        ReposDir = Path.Combine(Root, "repos");
     }
 
     /// <summary>根目录。</summary>
     public string Root { get; }
+
+    /// <summary>默认仓库根目录，即历史位置。</summary>
+    public string DefaultReposDir => Path.Combine(Root, "repos");
+
+    /// <summary>
+    /// 裸仓库根目录。默认 &lt;根目录&gt;\repos，可在设置里改到其他磁盘。
+    /// 已有仓库以数据库中的 DiskPath 为准，改路径本身不会搬动它们。
+    /// </summary>
+    public string ReposDir { get; private set; }
+
+    /// <summary>迁移未完成时留下的旧仓库根目录；全部搬完后必须清空。</summary>
+    public IReadOnlyList<string> LegacyReposRoots { get; private set; } = Array.Empty<string>();
+
+    /// <summary>Agent 必须放行的仓库根目录集合：当前根目录 + 遗留根目录。</summary>
+    public IReadOnlyList<string> RepoRoots
+    {
+        get
+        {
+            var roots = new List<string> { ReposDir };
+            roots.AddRange(LegacyReposRoots);
+            return roots;
+        }
+    }
+
+    /// <summary>
+    /// 设置仓库根目录与遗留根目录。
+    /// 遗留根目录只应该在“部分仓库还没搬完”时出现：Agent 要放行旧位置，
+    /// 否则这些仓库的 SSH 会话会被判为越界；全部搬完后清空，避免旧目录成为越权落盘点。
+    /// </summary>
+    public void SetReposRoot(string? reposRoot, IEnumerable<string>? legacyRoots = null)
+    {
+        // 配置可能被手工改坏：路径非法时回退默认位置，不能让一个坏字符串锁死整个服务。
+        ReposDir = NormalizeDirectory(reposRoot) ?? DefaultReposDir;
+
+        var legacy = new List<string>();
+        foreach (var raw in legacyRoots ?? Array.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var full = NormalizeDirectory(raw);
+            if (full is null
+                || string.Equals(full, ReposDir, StringComparison.OrdinalIgnoreCase)
+                || legacy.Exists(x => string.Equals(x, full, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            legacy.Add(full);
+        }
+
+        LegacyReposRoots = legacy;
+    }
 
     /// <summary>配置目录，含 config.json 与 secrets.dat，Agent 不可读。</summary>
     public string ConfigDir => Path.Combine(Root, "config");
@@ -34,9 +90,6 @@ public sealed class LanPaths
 
     /// <summary>外置 hooks 根目录。</summary>
     public string HooksDir => Path.Combine(Root, "hooks");
-
-    /// <summary>裸仓库根目录。</summary>
-    public string ReposDir => Path.Combine(Root, "repos");
 
     /// <summary>服务端日志目录。</summary>
     public string LogsDir => Path.Combine(Root, "logs");
@@ -84,16 +137,64 @@ public sealed class LanPaths
         return Path.Combine(systemDrive, "Users", sshUser);
     }
 
-    /// <summary>创建所有运行期目录，不设置 ACL。</summary>
+    /// <summary>
+    /// 创建所有运行期目录，不设置 ACL。
+    /// 仓库根目录可被迁到未挂载的移动盘或离线网络盘：这里不能让它的失败连累
+    /// 配置、数据库与日志目录，否则服务会因为一块数据盘掉线而完全起不来。
+    /// </summary>
     public void EnsureDirectories()
     {
         foreach (var dir in new[]
                  {
-                     ConfigDir, DataDir, RuntimeDir, HooksDir, ReposDir, LogsDir,
+                     ConfigDir, DataDir, RuntimeDir, HooksDir, LogsDir,
                      BackupDir, TrashDir, SpoolDir, LocksDir, AgentLogsDir,
                  })
         {
             Directory.CreateDirectory(dir);
+        }
+
+        TryCreateDirectory(ReposDir);
+        foreach (var legacy in LegacyReposRoots)
+        {
+            TryCreateDirectory(legacy);
+        }
+    }
+
+    /// <summary>把配置里的路径转成绝对路径；空值或非法路径返回 null。</summary>
+    private static string? NormalizeDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var trimmed = path.Trim();
+        if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathFullyQualified(trimmed))
+        {
+            // 仓库根目录必须是绝对路径：相对路径会随启动目录漂移，等于把仓库放到了不可预期的位置。
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFullPath(trimmed);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>尝试创建目录；失败时留给上层在真正需要时报告具体路径。</summary>
+    private static void TryCreateDirectory(string directory)
+    {
+        try
+        {
+            Directory.CreateDirectory(directory);
+        }
+        catch
+        {
+            // 具体失败在创建仓库、迁移或健康检查时暴露，界面能给出可操作的提示。
         }
     }
 }
@@ -118,11 +219,23 @@ public sealed class LanServerConfig
     /// <summary>git.exe 绝对路径；为空时自动探测。</summary>
     public string GitPath { get; set; } = string.Empty;
 
+    /// <summary>仓库存储根目录；为空表示默认的 &lt;根目录&gt;\repos。</summary>
+    public string ReposRoot { get; set; } = string.Empty;
+
+    /// <summary>迁移未完成时仍在使用的旧仓库根目录；全部搬完后会被清空。</summary>
+    public List<string> LegacyReposRoots { get; set; } = new();
+
     /// <summary>是否已完成首次配置。</summary>
     public bool Configured { get; set; }
 
     /// <summary>最近一次应用 SSH 配置的时间。</summary>
     public string? LastConfiguredAt { get; set; }
+
+    /// <summary>
+    /// 是否允许开发者（非管理员）新建仓库。
+    /// 开发者建仓的唯一用途是把本地已有仓库发布到服务端，建成后自动成为该仓库的 Maintainer。
+    /// </summary>
+    public bool AllowDeveloperCreateRepository { get; set; } = true;
 
     /// <summary>是否启用开机自启。</summary>
     public bool AutoStart { get; set; }
@@ -151,8 +264,13 @@ public sealed class AgentConfig
     /// <summary>git.exe 路径。</summary>
     public string GitPath { get; set; } = string.Empty;
 
-    /// <summary>裸仓库根目录。</summary>
+    /// <summary>裸仓库根目录（新建仓库落盘位置）。</summary>
     public string RepoRoot { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Agent 允许访问的全部仓库根目录。旧版本没有该字段，缺失时回退到 <see cref="RepoRoot"/>。
+    /// </summary>
+    public string[] RepoRoots { get; set; } = Array.Empty<string>();
 
     /// <summary>外置 hooks 根目录。</summary>
     public string HooksRoot { get; set; } = string.Empty;
@@ -177,12 +295,27 @@ public sealed class AgentConfig
             DbPath = paths.DbPath,
             GitPath = gitPath,
             RepoRoot = paths.ReposDir,
+            RepoRoots = paths.RepoRoots.ToArray(),
             HooksRoot = paths.HooksDir,
             SpoolRoot = paths.SpoolDir,
             LocksRoot = paths.LocksDir,
             LogDirectory = paths.AgentLogsDir,
             SshUser = sshUser,
         };
+    }
+
+    /// <summary>
+    /// 取本次进程允许访问的仓库根目录集合。
+    /// 旧版 agent.json 没有 RepoRoots，缺失时回退到单一的 RepoRoot，保证升级后仍能正常推送。
+    /// </summary>
+    public IReadOnlyList<string> GetRepoRoots()
+    {
+        if (RepoRoots is { Length: > 0 })
+        {
+            return RepoRoots;
+        }
+
+        return string.IsNullOrWhiteSpace(RepoRoot) ? Array.Empty<string>() : new[] { RepoRoot };
     }
 
     /// <summary>从磁盘加载配置；路径可通过环境变量覆盖，便于测试。</summary>

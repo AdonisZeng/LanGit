@@ -7,6 +7,49 @@
     <UserControl.Resources>
         <styles:StatusBrushConverter x:Key="StatusBrush" />
         <styles:BoolToVisibilityConverter x:Key="BoolToVis" />
+        <Style x:Key="DiffLineGrid" TargetType="Grid">
+            <Setter Property="MinHeight" Value="17" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="+">
+                    <Setter Property="Background" Value="{DynamicResource DiffAddedBg}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="-">
+                    <Setter Property="Background" Value="{DynamicResource DiffRemovedBg}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DiffSignText" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Kind}" Value="+">
+                    <Setter Property="Foreground" Value="{DynamicResource Success}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="-">
+                    <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Kind}" Value="@">
+                    <Setter Property="Foreground" Value="{DynamicResource Info}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DiffItem" TargetType="ListBoxItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <Grid>
@@ -68,6 +111,20 @@
                             <Path Style="{StaticResource ToolIcon}" Data="{StaticResource IconClone}" Width="14" Height="14"
                                   />
                             <TextBlock Text="克隆" Style="{StaticResource ToolLabel}" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="GitHubButton" Style="{StaticResource ToolbarButton}" Click="OpenGitHub_Click"
+                            Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource ToolIcon}" Data="{StaticResource IconGitHub}" Width="14" Height="14" />
+                            <TextBlock Text="GitHub" Style="{StaticResource ToolLabel}" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="PublishButton" Style="{StaticResource ToolbarButton}" Click="Publish_Click"
+                            ToolTip="把本地仓库推送到服务器；服务端没有同名仓库时会先新建">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Style="{StaticResource ToolIcon}" Data="{StaticResource IconCloud}" Width="14" Height="14" />
+                            <TextBlock Text="发布到服务器" Style="{StaticResource ToolLabel}" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
@@ -259,9 +316,9 @@
                     <TabItem Header="历史">
                         <Grid Margin="14,12,14,10">
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="*" />
+                                <RowDefinition Height="*" MinHeight="120" />
                                 <RowDefinition Height="5" />
-                                <RowDefinition Height="0.78*" />
+                                <RowDefinition Height="*" MinHeight="220" />
                             </Grid.RowDefinitions>
 
                             <Border Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
@@ -301,24 +358,149 @@
                                 </ListBox>
                             </Border>
 
-                            <Border Grid.Row="2" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
-                                <Grid>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="*" />
-                                    </Grid.RowDefinitions>
-                                    <Border Background="{DynamicResource BgElevated}" Padding="12,8" BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1">
-                                        <TextBlock Text="提交详情" Style="{StaticResource SectionHeader}" />
-                                    </Border>
-                                    <TextBox x:Name="CommitDetailBox" Grid.Row="1" IsReadOnly="True"
-                                             VerticalContentAlignment="Top"
-                                             FontFamily="{StaticResource MonoFont}" FontSize="11.5"
-                                             Background="Transparent" BorderThickness="0"
-                                             TextWrapping="NoWrap" AcceptsReturn="True"
-                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
-                                             Padding="10" />
-                                </Grid>
-                            </Border>
+                            <Grid Grid.Row="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="230" MinWidth="150" />
+                                    <ColumnDefinition Width="5" />
+                                    <ColumnDefinition Width="240" MinWidth="140" />
+                                    <ColumnDefinition Width="5" />
+                                    <ColumnDefinition Width="*" MinWidth="240" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- 详情左栏：提交信息 -->
+                                <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+                                        <Border Background="{DynamicResource BgElevated}" Padding="12,8"
+                                                BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1">
+                                            <TextBlock Text="提交信息" Style="{StaticResource SectionHeader}" />
+                                        </Border>
+                                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="12,10,12,10">
+                                            <StackPanel>
+                                                <TextBlock x:Name="CommitMessageText" Text="在上方选择一条提交。"
+                                                           TextWrapping="Wrap" FontSize="12.5"
+                                                           Foreground="{DynamicResource TextPrimary}" />
+                                                <TextBlock x:Name="CommitMetaText" Style="{StaticResource CaptionText}"
+                                                           TextWrapping="Wrap" Margin="0,8,0,0" />
+                                                <TextBlock x:Name="CommitShaText" Style="{StaticResource MonoText}"
+                                                           TextWrapping="Wrap" Margin="0,6,0,0" />
+                                                <TextBlock x:Name="CommitStatText" Style="{StaticResource CaptionText}"
+                                                           TextWrapping="Wrap" Margin="0,8,0,0" />
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Grid>
+                                </Border>
+
+                                <Border Grid.Column="1" Background="{DynamicResource BorderSoft}" />
+
+                                <!-- 详情中栏：变更文件 -->
+                                <Border Grid.Column="2" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+                                        <Border Background="{DynamicResource BgElevated}" Padding="12,8"
+                                                BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1">
+                                            <DockPanel>
+                                                <TextBlock x:Name="CommitFileCountText" DockPanel.Dock="Right"
+                                                           Style="{StaticResource CaptionText}" VerticalAlignment="Center" />
+                                                <TextBlock Text="变更文件" Style="{StaticResource SectionHeader}"
+                                                           VerticalAlignment="Center" />
+                                            </DockPanel>
+                                        </Border>
+                                        <TextBlock x:Name="CommitFileEmptyText" Grid.Row="1" Text="没有变更文件。"
+                                                   Style="{StaticResource MutedText}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   IsHitTestVisible="False" Visibility="Collapsed" />
+                                        <ListBox x:Name="CommitFileList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                                                 ItemContainerStyle="{StaticResource NavItem}"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                 SelectionChanged="CommitFileList_SelectionChanged">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="18" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Status}" FontFamily="Consolas" FontWeight="Bold"
+                                                                   Foreground="{Binding Status, Converter={StaticResource StatusBrush}}"
+                                                                   VerticalAlignment="Center" />
+                                                        <StackPanel Grid.Column="1" Margin="2,0,6,0">
+                                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Text="{Binding Folder}" Style="{StaticResource CaptionText}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                        <TextBlock Grid.Column="2" Style="{StaticResource CaptionText}"
+                                                                   VerticalAlignment="Center" Text="{Binding CountText}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </Grid>
+                                </Border>
+
+                                <Border Grid.Column="3" Background="{DynamicResource BorderSoft}" />
+
+                                <!-- 详情右栏：文件差异（+ 绿 / - 红） -->
+                                <Border Grid.Column="4" Style="{StaticResource Card}" Padding="0" ClipToBounds="True">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+                                        <Border Background="{DynamicResource BgElevated}" Padding="12,8"
+                                                BorderBrush="{DynamicResource BorderSoft}" BorderThickness="0,0,0,1">
+                                            <TextBlock x:Name="DiffTitleText" Text="文件差异"
+                                                       Style="{StaticResource SectionHeader}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </Border>
+                                        <TextBlock x:Name="DiffEmptyText" Grid.Row="1" Text="点击左侧的变更文件查看差异。"
+                                                   Style="{StaticResource MutedText}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                   IsHitTestVisible="False" TextWrapping="Wrap" Margin="16,0" />
+                                        <ListBox x:Name="DiffLineList" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                                                 ItemContainerStyle="{StaticResource DiffItem}"
+                                                 VirtualizingPanel.IsVirtualizing="True"
+                                                 VirtualizingPanel.VirtualizationMode="Recycling"
+                                                 VirtualizingPanel.ScrollUnit="Pixel"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                 Padding="0,4">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Style="{StaticResource DiffLineGrid}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="40" />
+                                                            <ColumnDefinition Width="40" />
+                                                            <ColumnDefinition Width="16" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding OldLineNo}" Style="{StaticResource CaptionText}"
+                                                                   TextAlignment="Right" Margin="0,0,6,0"
+                                                                   VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="1" Text="{Binding NewLineNo}"
+                                                                   Style="{StaticResource CaptionText}"
+                                                                   TextAlignment="Right" Margin="0,0,6,0"
+                                                                   VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="2" Text="{Binding Sign}"
+                                                                   Style="{StaticResource DiffSignText}" />
+                                                        <TextBlock Grid.Column="3" Text="{Binding Text}"
+                                                                   FontFamily="{StaticResource MonoFont}" FontSize="11.5"
+                                                                   Foreground="{DynamicResource TextPrimary}"
+                                                                   TextWrapping="NoWrap" Padding="2,1,14,1" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </Grid>
+                                </Border>
+                            </Grid>
                         </Grid>
                     </TabItem>
 
@@ -541,6 +723,33 @@
                                     <TextBlock x:Name="StatBranches" Text="0" FontSize="19" FontWeight="SemiBold" />
                                 </StackPanel>
                             </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="12">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <TextBlock Text="远端" Style="{StaticResource SectionHeader}" VerticalAlignment="Center" />
+                                <Button x:Name="RemoteOpenButton" DockPanel.Dock="Right" Style="{StaticResource IconButton}"
+                                        Click="OpenGitHub_Click" Visibility="Collapsed" ToolTip="在浏览器中打开远端仓库">
+                                    <Path Style="{StaticResource ToolIcon}" Data="{StaticResource IconGitHub}" Width="14" Height="14" />
+                                </Button>
+                            </DockPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Left" Width="22" Height="22" CornerRadius="6"
+                                        Background="{DynamicResource AccentSoft}" Margin="0,0,8,0" VerticalAlignment="Top">
+                                    <Path x:Name="RemoteIcon" Style="{StaticResource ToolIcon}" Data="{StaticResource IconServer}"
+                                          Width="13" Height="13" Stroke="{DynamicResource Accent}" Margin="0" />
+                                </Border>
+                                <StackPanel>
+                                    <TextBlock x:Name="RemoteNameText" Text="未配置远端" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock x:Name="RemoteUrlText" Style="{StaticResource CaptionText}"
+                                               TextWrapping="Wrap" Margin="0,3,0,0" />
+                                </StackPanel>
+                            </DockPanel>
+                            <TextBlock x:Name="RemoteHintText" Style="{StaticResource CaptionText}"
+                                       TextWrapping="Wrap" Margin="0,8,0,0" />
                         </StackPanel>
                     </Border>
 

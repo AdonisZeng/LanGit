@@ -79,6 +79,9 @@ public enum AuditAction
 
     /// <summary>重置密码。</summary>
     PasswordReset,
+
+    /// <summary>迁移仓库存储位置。</summary>
+    RepoStorageMigrate,
 }
 
 /// <summary>

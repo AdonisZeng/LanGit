@@ -17,6 +17,15 @@ public sealed record BranchItem(string Name, bool IsCurrent, string AheadText, s
 /// <summary>审计条目在界面上的短描述。</summary>
 public sealed record AuditItem(string ActionText, string Detail);
 
+/// <summary>提交详情里的一个变更文件行。</summary>
+public sealed record CommitFileItem(
+    string Path,
+    string Status,
+    string StatusText,
+    string Name,
+    string Folder,
+    string CountText);
+
 /// <summary>
 /// 工作区：服务器仓库、本地仓库、工作区变更、提交历史、分支与服务器信息。
 /// 网络操作走 git.exe，本地状态与提交历史走 LibGit2Sharp。
@@ -34,6 +43,13 @@ public partial class WorkspaceView : UserControl
     private bool _isAdmin;
     private List<ChangeRow> _changes = new();
     private List<BranchItem> _branches = new();
+    private string? _selectedCommitSha;
+    private string? _selectedFilePath;
+    private int _diffRequestId;
+    private List<RemoteInfo> _remotes = new();
+    private GitHubRemote? _github;
+    private RemoteInfo? _serverRemote;
+    private RemoteInfo? _syncRemote;
 
     /// <summary>创建并加载工作区。</summary>
     public WorkspaceView(LoginContext context, StudioConfigService configService)
@@ -140,6 +156,146 @@ public partial class WorkspaceView : UserControl
         }
 
         return Path.GetFileName(parent) + " / " + Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+    }
+
+    /// <summary>发布本地仓库时默认创建的远端名；与服务器 SSH 账户同名，便于识别。</summary>
+    private const string DefaultLanRemoteName = "lanssh";
+
+    /// <summary>服务器主机名，取自当前连接地址，避免依赖服务端猜测的主机名。</summary>
+    private string ServerHost => new Uri(_api.ServerUrl).Host;
+
+    /// <summary>
+    /// 该远端是否指向本局域网服务端。只有服务端远端才注入客户端托管的私钥与 known_hosts，
+    /// 外部远端（GitHub 等）沿用用户自己的 ssh-agent 与凭据管理器。
+    /// </summary>
+    private bool IsServerRemote(RemoteInfo remote)
+    {
+        return GitRemotes.IsServerRemote(remote, ServerHost, _system.SshPort);
+    }
+
+    /// <summary>
+    /// 当前账号能否在服务端新建仓库。
+    /// 只读账号在任何配置下都不能建仓；开发者身份还要服务端放行。
+    /// </summary>
+    private bool CanPublishToServer()
+    {
+        if (_isAdmin)
+        {
+            return true;
+        }
+
+        if (!string.Equals(_user.Role, "Developer", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return _system.AllowDeveloperCreateRepository;
+    }
+
+    /// <summary>重新读取远端并刷新远端面板；仓库未打开时清空。</summary>
+    private void RefreshRemoteState()
+    {
+        if (_currentPath is null)
+        {
+            _remotes = new List<RemoteInfo>();
+            _github = null;
+            _serverRemote = null;
+            _syncRemote = null;
+            UpdateRemotePanel();
+            return;
+        }
+
+        try
+        {
+            var path = _currentPath;
+            _remotes = GitRemotes.GetAll(path).ToList();
+            _github = GitRemotes.FindGitHub(_remotes);
+            _serverRemote = GitRemotes.FindServerRemote(_remotes, ServerHost, _system.SshPort);
+            _syncRemote = GitRemotes.ResolveSyncRemote(
+                _remotes,
+                GitLocal.GetUpstreamRemoteName(path));
+        }
+        catch (Exception ex)
+        {
+            _remotes = new List<RemoteInfo>();
+            _github = null;
+            _serverRemote = null;
+            _syncRemote = null;
+            SetStatus("读取远端配置失败：" + ex.Message, "Danger");
+        }
+
+        UpdateRemotePanel();
+    }
+
+    /// <summary>
+    /// 刷新右栏远端卡片与工具栏按钮。
+    /// GitHub 仓库只允许打开网页与常规拉取推送；发布按钮对这类仓库禁用。
+    /// </summary>
+    private void UpdateRemotePanel()
+    {
+        var githubIcon = TryFindResource("IconGitHub") as System.Windows.Media.Geometry;
+        var serverIcon = TryFindResource("IconServer") as System.Windows.Media.Geometry;
+        var cloudIcon = TryFindResource("IconCloud") as System.Windows.Media.Geometry;
+
+        if (_github is not null)
+        {
+            GitHubButton.Visibility = Visibility.Visible;
+            GitHubButton.ToolTip = "在浏览器中打开 " + _github.WebUrl;
+            RemoteOpenButton.Visibility = Visibility.Visible;
+            if (githubIcon is not null)
+            {
+                RemoteIcon.Data = githubIcon;
+            }
+
+            RemoteNameText.Text = "GitHub · " + _github.Slug;
+            RemoteUrlText.Text = _github.Url;
+            RemoteHintText.Text = "该仓库已配置 GitHub 远端：可以正常拉取、推送并打开网页，"
+                                  + "但不能再发布为新的服务器仓库。";
+
+            PublishButton.IsEnabled = false;
+            PublishButton.ToolTip = "该仓库已配置 GitHub 远端，不能再发布为新的服务器仓库。";
+            return;
+        }
+
+        GitHubButton.Visibility = Visibility.Collapsed;
+        RemoteOpenButton.Visibility = Visibility.Collapsed;
+
+        // 服务端关闭开发者建仓、或当前登录是只读账号时，按钮直接不可用：
+        // 否则用户要填完整个发布对话框，才在最后一步收到 repo.create_forbidden。
+        var canPublish = CanPublishToServer();
+        PublishButton.IsEnabled = _currentPath is not null && canPublish;
+        PublishButton.ToolTip = _currentPath is null
+            ? "先打开本地仓库"
+            : canPublish
+                ? "把本地仓库推送到服务器；服务端没有同名仓库时会先新建"
+                : "服务端已关闭开发者建仓，或当前账号只读；请联系管理员新建仓库";
+
+        if (_syncRemote is null)
+        {
+            if (cloudIcon is not null)
+            {
+                RemoteIcon.Data = cloudIcon;
+            }
+
+            RemoteNameText.Text = "未配置远端";
+            RemoteUrlText.Text = string.Empty;
+            RemoteHintText.Text = _currentPath is null
+                ? "打开本地仓库后显示远端信息。"
+                : "该仓库没有配置远端：可以点击“发布到服务器”新建服务器仓库并推送。";
+            return;
+        }
+
+        var isServer = IsServerRemote(_syncRemote);
+        if (isServer ? serverIcon is not null : cloudIcon is not null)
+        {
+            RemoteIcon.Data = isServer ? serverIcon : cloudIcon;
+        }
+
+        RemoteNameText.Text = _syncRemote.Name + (isServer ? " · 局域网服务器" : " · 外部远端");
+        RemoteUrlText.Text = _syncRemote.Url;
+        RemoteHintText.Text = isServer
+            ? "拉取与推送使用客户端托管的 SSH 密钥与 known_hosts。"
+            : "外部远端沿用本机 Git 的凭据配置（ssh-agent 或凭据管理器）。";
     }
 
     /// <summary>克隆选中仓库。</summary>
@@ -287,6 +443,7 @@ public partial class WorkspaceView : UserControl
             "UserCreate" => "创建用户",
             "UserUpdate" => "修改用户",
             "PasswordReset" => "重置密码",
+            "RepoStorageMigrate" => "迁移仓库存储",
             _ => action,
         };
     }
@@ -358,7 +515,7 @@ public partial class WorkspaceView : UserControl
             CurrentRepoPath.Text = string.Empty;
             BranchText.Text = "—";
             AheadBehindText.Text = string.Empty;
-            CommitDetailBox.Clear();
+            ClearCommitDetail();
         }
 
         LoadLocalRepositories();
@@ -386,6 +543,7 @@ public partial class WorkspaceView : UserControl
         LoadLocalRepositories();
         CurrentRepoName.Text = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
         CurrentRepoPath.Text = path;
+        RefreshRemoteState();
         await RefreshRepositoryAsync(fetchRemote: true);
     }
 
@@ -399,11 +557,12 @@ public partial class WorkspaceView : UserControl
             return;
         }
 
-        if (fetchRemote && _gitCli.IsAvailable)
+        RefreshRemoteState();
+        if (fetchRemote && _gitCli.IsAvailable && _syncRemote is not null)
         {
             try
             {
-                await _gitCli.FetchAsync(path);
+                await _gitCli.FetchAsync(path, _syncRemote.Name, IsServerRemote(_syncRemote));
             }
             catch
             {
@@ -649,13 +808,20 @@ public partial class WorkspaceView : UserControl
             _wasCleanBeforePull = true;
             _prePullHeadSha = await Task.Run(() => GitLocal.GetHeadSha(path));
             var branch = await Task.Run(() => GitLocal.GetCurrentBranch(path));
-            SetStatus("正在拉取...", "Info");
-            OperationText.Text = "拉取：" + branch;
+            var remote = _syncRemote;
+            if (remote is null)
+            {
+                SetStatus("该仓库没有配置远端，无法拉取。", "Warning");
+                return;
+            }
+
+            SetStatus("正在从 " + remote.Name + " 拉取...", "Info");
+            OperationText.Text = "拉取：" + branch + " ← " + remote.Name;
             Progress.Value = 0;
             var progress = CreateProgress();
             try
             {
-                await _gitCli.PullAsync(path, branch, progress);
+                await _gitCli.PullAsync(path, branch, remote.Name, IsServerRemote(remote), progress);
             }
             catch (GitOperationException ex)
             {
@@ -698,11 +864,18 @@ public partial class WorkspaceView : UserControl
         try
         {
             var branch = await Task.Run(() => GitLocal.GetCurrentBranch(path));
-            SetStatus("正在推送 " + branch + " ...", "Info");
-            OperationText.Text = "推送：" + branch;
+            var remote = _syncRemote;
+            if (remote is null)
+            {
+                SetStatus("该仓库没有配置远端，无法推送。请使用“发布到服务器”新建服务器仓库。", "Warning");
+                return;
+            }
+
+            SetStatus("正在推送到 " + remote.Name + " ...", "Info");
+            OperationText.Text = "推送：" + branch + " → " + remote.Name;
             Progress.Value = 0;
             var progress = CreateProgress();
-            await _gitCli.PushAsync(path, branch, progress);
+            await _gitCli.PushAsync(path, branch, remote.Name, IsServerRemote(remote), progress);
             Progress.Value = 100;
             await RefreshRepositoryAsync();
             OperationText.Text = "推送完成。";
@@ -715,6 +888,206 @@ public partial class WorkspaceView : UserControl
         }
         catch (Exception ex)
         {
+            MessageBox.Show(ex.Message, "推送失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>在浏览器中打开 GitHub 远端仓库。</summary>
+    private void OpenGitHub_Click(object sender, RoutedEventArgs e)
+    {
+        if (_github is null)
+        {
+            SetStatus("当前仓库没有 GitHub 远端。", "Warning");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = _github.WebUrl,
+                UseShellExecute = true,
+            });
+            SetStatus("已在浏览器中打开 " + _github.WebUrl, "Info");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("打开浏览器失败：" + ex.Message, "打开 GitHub", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>
+    /// 把本地仓库发布到服务器：服务端没有同名仓库时先建仓，再推送全部本地分支。
+    /// 已配置 GitHub 远端的仓库不允许走这条路，避免同一份历史出现两个互相竞争的上游。
+    /// </summary>
+    private async void Publish_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPath is null)
+        {
+            SetStatus("请先打开本地仓库。", "Warning");
+            return;
+        }
+
+        var path = _currentPath;
+        if (!CanPublishToServer())
+        {
+            MessageBox.Show(
+                string.Equals(_user.Role, "ReadOnly", StringComparison.OrdinalIgnoreCase)
+                    ? "只读账号不能新建仓库。请联系管理员建好仓库后再推送。"
+                    : "服务端已关闭开发者建仓，只有管理员能新建仓库。请联系管理员。",
+                "无法发布",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (_github is not null)
+        {
+            MessageBox.Show(
+                "该仓库已配置 GitHub 远端（" + _github.Slug + "），不能再发布为新的服务器仓库。\n"
+                + "如需推送到局域网已有仓库，请先删除 GitHub 远端或改用已有的服务器仓库。",
+                "无法发布",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        if (!_gitCli.IsAvailable)
+        {
+            MessageBox.Show(
+                "未找到 git.exe。请安装 Git for Windows，或在设置中指定 git.exe 路径。",
+                "无法发布",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return;
+        }
+
+        IReadOnlyList<string> branches;
+        string currentBranch;
+        try
+        {
+            branches = await Task.Run(() => GitLocal.GetLocalBranchNames(path));
+            currentBranch = await Task.Run(() => GitLocal.GetCurrentBranch(path));
+            if (branches.Count == 0 || !await Task.Run(() => GitLocal.HasCommits(path)))
+            {
+                MessageBox.Show(
+                    "该仓库还没有任何提交，无法发布。请先提交至少一次。",
+                    "无法发布",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "读取本地仓库失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var folderName = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+        var dialog = new PublishRepositoryDialog(folderName, branches, currentBranch)
+        {
+            Owner = Window.GetWindow(this),
+        };
+        if (dialog.ShowDialog() != true || dialog.Request is null)
+        {
+            return;
+        }
+
+        var request = dialog.Request;
+        RepositoryDto created;
+        try
+        {
+            SetStatus("正在服务器创建仓库 " + request.Name + " ...", "Info");
+            OperationText.Text = "发布：创建服务器仓库 " + request.Name;
+            created = await _api.CreateRepositoryAsync(request);
+        }
+        catch (ApiClientException ex)
+        {
+            SetStatus("创建服务器仓库失败：" + ex.Message, "Danger");
+            MessageBox.Show(ex.Message, "发布失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        catch (Exception ex)
+        {
+            SetStatus("创建服务器仓库失败：" + ex.Message, "Danger");
+            MessageBox.Show(ex.Message, "发布失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var remoteName = string.IsNullOrWhiteSpace(_configService.Config.PreferredRemoteName)
+            ? DefaultLanRemoteName
+            : _configService.Config.PreferredRemoteName;
+        var cloneUrl = BuildCloneUrl(created);
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                var existing = GitRemotes.GetAll(path)
+                    .FirstOrDefault(r => string.Equals(r.Name, remoteName, StringComparison.OrdinalIgnoreCase));
+                if (existing is null)
+                {
+                    GitLocal.AddRemote(path, remoteName, cloneUrl);
+                }
+                else
+                {
+                    GitLocal.SetRemoteUrl(path, remoteName, cloneUrl);
+                }
+
+                // 先给当前分支设置上游，避免首次推送后再由 git 推断。
+                if (branches.Contains(currentBranch, StringComparer.Ordinal))
+                {
+                    GitLocal.SetUpstream(path, currentBranch, remoteName);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            SetStatus("配置远端失败：" + ex.Message, "Danger");
+            MessageBox.Show(
+                "服务器仓库已创建，但本地远端配置失败：" + ex.Message
+                + "\n请手动添加远端 " + cloneUrl + " 后推送。",
+                "发布失败",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            await RefreshRepositoryAsync();
+            return;
+        }
+
+        _configService.Config.PreferredRemoteName = remoteName;
+        _configService.Save();
+        RefreshRemoteState();
+
+        try
+        {
+            SetStatus("正在推送全部本地分支到 " + remoteName + " ...", "Info");
+            OperationText.Text = "发布：推送 " + branches.Count + " 个分支";
+            Progress.Value = 0;
+            var progress = CreateProgress();
+            await _gitCli.PushAllBranchesAsync(path, remoteName, useLanGitIdentity: true, progress);
+            Progress.Value = 100;
+            await RefreshRepositoryAsync();
+            OperationText.Text = "发布完成。";
+            SetStatus($"发布完成：{created.Name}（{branches.Count} 个分支）", "Success");
+            await LoadServerRepositoriesAsync();
+        }
+        catch (GitOperationException ex)
+        {
+            await RefreshRepositoryAsync();
+            OperationText.Text = "发布未完成。";
+            SetStatus("推送失败，服务器仓库已创建。", "Danger");
+            MessageBox.Show(
+                ex.Message + "\n\n服务器仓库 " + created.Name + " 已创建，本地远端 " + remoteName
+                + " 已配置。修正问题后可直接点击“推送”重试。",
+                "推送失败",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        catch (Exception ex)
+        {
+            await RefreshRepositoryAsync();
+            SetStatus("推送失败，服务器仓库已创建。", "Danger");
             MessageBox.Show(ex.Message, "推送失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -838,7 +1211,7 @@ public partial class WorkspaceView : UserControl
         }
     }
 
-    /// <summary>查看选中提交的详情与差异。</summary>
+    /// <summary>选中提交后加载提交信息与变更文件列表。</summary>
     private async void HistoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_currentPath is null || HistoryList.SelectedItem is not CommitRow row)
@@ -846,21 +1219,135 @@ public partial class WorkspaceView : UserControl
             return;
         }
 
+        var path = _currentPath;
+        _selectedCommitSha = row.Sha;
+        _selectedFilePath = null;
+        _diffRequestId++;
+        ResetDiffPane();
+
+        CommitFileList.ItemsSource = null;
+        CommitFileEmptyText.Visibility = Visibility.Collapsed;
+        CommitFileCountText.Text = string.Empty;
+        CommitMessageText.Text = "正在读取提交信息…";
+        CommitMetaText.Text = string.Empty;
+        CommitShaText.Text = string.Empty;
+        CommitStatText.Text = string.Empty;
+
         try
         {
-            var path = _currentPath;
-            var detail = await Task.Run(() => GitLocal.GetCommitDetail(path, row.Sha));
-            CommitDetailBox.Text =
-                $"提交：{detail.Sha}{Environment.NewLine}" +
-                $"作者：{detail.Author}{Environment.NewLine}" +
-                $"时间：{detail.When}{Environment.NewLine}{Environment.NewLine}" +
-                $"{detail.Message}{Environment.NewLine}{Environment.NewLine}" +
-                detail.Diff;
+            var info = await Task.Run(() => GitLocal.GetCommitInfo(path, row.Sha));
+            var files = await Task.Run(() => GitLocal.GetCommitFiles(path, row.Sha));
+            if (!string.Equals(_selectedCommitSha, row.Sha, StringComparison.Ordinal))
+            {
+                return; // 期间已切换到别的提交。
+            }
+
+            CommitMessageText.Text = string.IsNullOrWhiteSpace(info.Message) ? "（无提交信息）" : info.Message.Trim();
+            CommitMetaText.Text = info.Author + " <" + info.AuthorEmail + ">" + Environment.NewLine + info.When;
+            CommitShaText.Text = info.Sha;
+            CommitStatText.Text = $"共 {files.Count} 个文件 · +{files.Sum(x => x.Added)} / -{files.Sum(x => x.Removed)}";
+
+            var items = files
+                .Select(file => new CommitFileItem(
+                    file.Path,
+                    file.Status,
+                    file.StatusText,
+                    System.IO.Path.GetFileName(file.Path),
+                    System.IO.Path.GetDirectoryName(file.Path)?.Replace('\\', '/') ?? string.Empty,
+                    "+" + file.Added + " / -" + file.Removed))
+                .ToList();
+
+            CommitFileList.ItemsSource = items;
+            CommitFileCountText.Text = items.Count.ToString();
+            CommitFileEmptyText.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (items.Count > 0)
+            {
+                CommitFileList.SelectedIndex = 0;
+            }
         }
         catch (Exception ex)
         {
-            CommitDetailBox.Text = "读取提交详情失败：" + ex.Message;
+            CommitMessageText.Text = "读取提交信息失败：" + ex.Message;
         }
+    }
+
+    /// <summary>选中变更文件后加载该文件的差异，并按行渲染 +/- 高亮。</summary>
+    private async void CommitFileList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_currentPath is null || _selectedCommitSha is null
+            || CommitFileList.SelectedItem is not CommitFileItem file)
+        {
+            return;
+        }
+
+        var path = _currentPath;
+        var sha = _selectedCommitSha;
+        var filePath = file.Path;
+        _selectedFilePath = filePath;
+        var requestId = ++_diffRequestId;
+
+        DiffTitleText.Text = file.Path;
+        DiffLineList.ItemsSource = null;
+        DiffEmptyText.Text = "正在读取差异…";
+        DiffEmptyText.Visibility = Visibility.Visible;
+
+        try
+        {
+            var diff = await Task.Run(() => GitLocal.GetFileDiff(path, sha, filePath));
+            if (requestId != _diffRequestId)
+            {
+                return; // 期间已选中别的文件。
+            }
+
+            if (diff.Error is not null)
+            {
+                DiffEmptyText.Text = diff.Error;
+                return;
+            }
+
+            var rows = GitLocal.ParseDiffLines(diff.Patch);
+            if (rows.Count == 0)
+            {
+                DiffEmptyText.Text = "该文件在本次提交中没有文本差异（可能是二进制文件，或只改了权限、仅重命名）。";
+                return;
+            }
+
+            DiffEmptyText.Visibility = Visibility.Collapsed;
+            DiffLineList.ItemsSource = rows;
+        }
+        catch (Exception ex)
+        {
+            if (requestId == _diffRequestId)
+            {
+                DiffEmptyText.Text = "读取差异失败：" + ex.Message;
+            }
+        }
+    }
+
+    /// <summary>清空提交详情三栏。</summary>
+    private void ClearCommitDetail()
+    {
+        _selectedCommitSha = null;
+        _selectedFilePath = null;
+        _diffRequestId++;
+        CommitFileList.ItemsSource = null;
+        CommitFileCountText.Text = string.Empty;
+        CommitFileEmptyText.Visibility = Visibility.Collapsed;
+        CommitMessageText.Text = "在上方选择一条提交。";
+        CommitMetaText.Text = string.Empty;
+        CommitShaText.Text = string.Empty;
+        CommitStatText.Text = string.Empty;
+        ResetDiffPane();
+    }
+
+    /// <summary>把差异栏恢复为未选中状态。</summary>
+    private void ResetDiffPane()
+    {
+        _selectedFilePath = null;
+        DiffTitleText.Text = "文件差异";
+        DiffLineList.ItemsSource = null;
+        DiffEmptyText.Text = "点击左侧的变更文件查看差异。";
+        DiffEmptyText.Visibility = Visibility.Visible;
     }
 
     /// <summary>切到历史页时自动选中第一条提交。</summary>

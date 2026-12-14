@@ -1,11 +1,11 @@
-﻿; LanGit 安装程序脚本（Inno Setup 6）。
+; LanGit 安装程序脚本（Inno Setup 6）。
 ; 在“选择组件”页可安装服务器端、客户端或两者。
 ; 编译入口：installer\build.ps1；直接编译前需先生成 ..\dist 下的发布产物。
 ; 运行日志写入 {app}\logs（Server/Studio 每次启动新建 .txt，超过 7 天自动清理）。
 ; 该目录不随卸载删除，便于升级后回溯上一次运行的问题。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.3.0"
 #endif
 
 #define MyAppName "LanGit"
