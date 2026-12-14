@@ -297,6 +297,14 @@ exit /b %errorlevel%
 
 - `New-LocalUser` 创建，随机强密码，只加入 `Users` 组。
 - 明确关闭密码登录；建议在本地安全策略中“拒绝本地登录”，但需 M0 验证不影响 SSH 公钥登录。
+- **家目录解析不可依赖 `ProfileList`**：`New-LocalUser` 不写 `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\<SID>`，只有交互式登录才会创建。sshd 的 `pwd.c` 读该键的 `ProfileImagePath` 作为家目录，读不到就回退到 `GetWindowsDirectoryW()`（`C:\Windows`）。因此账户缺注册项时，公钥写在 `C:\Users\lanssh\.ssh\authorized_keys` 也永远不被读取，客户端只会看到 `Permission denied (publickey)`，而服务端账户、目录、ACL 全部正常。
+  - **不要试图手工补注册项**：ProfSvc 会校验目录所有者与注册项状态，判定失败就把键改名成 `<SID>.bak`（`State=32768`），之后每次登录都新建临时配置文件 `C:\Users\TEMP*`。实测表现为「补一次好一次，重启或下次登录又坏」，同时 `$HOME` 变成 `C:\Users\TEMP`。
+  - 处置：公钥可见性完全由 sshd 托管块的 `AuthorizedKeysFile` **绝对路径**保证，绕开家目录解析；`SshHomeResolver.GetUserHomePath` 只负责给出这个绝对路径的落点（`%SystemDrive%\Users\<用户>`），不再读写注册表。
+  - 所有落盘到家目录的路径（`authorized_keys`、`.gitconfig`、目录 ACL）必须走 `LanPaths.GetUserProfilePath`，禁止按 `%SystemDrive%\Users\<用户>` 硬拼。
+  - 健康检查与客户端接入指引需单独校验“公钥文件位置是否与 sshd 一致”，账户存在不等于通道可用（见 `SshConfigService.CheckSshKeyReadiness`）。
+- **Git 配置必须用环境注入，不能依赖 `$HOME`**：账户没有可用配置文件时 `$HOME` 指向 `C:\Users\TEMP*`，写在 `C:\Users\lanssh\.gitconfig` 的 `safe.directory` 永远读不到，推送会以 `detected dubious ownership` 失败。Agent 在 `InjectTrustedEnvironment` 里用 `GIT_CONFIG_COUNT` 注入 `core.hooksPath` 与 `safe.directory=*`，与 `$HOME` 无关。
+- **Agent 的标准流必须显式桥接**：sshd 交给 Agent 的 stdin/stdout 是管道，`ProcessStartInfo` 不重定向时子进程继承句柄，实测会「git 已启动、进程还活着，但协议数据一个字节都不流动」，客户端表现为 clone/push 永久挂起且 stdout 为空。`SshShellHandler.StartGitAsync` 必须 `RedirectStandard*` 并用 `BridgeAsync` 按字节双向搬运（Git 是二进制协议，禁止文本编码转换）。
+- **wrapper 必须指向与 Server 同目录的 Agent**：`runtime\ssh-shell.cmd` 里的路径由 `AgentLocator.FindExecutable` 决定。开发机上它会回退到 `LanGit.Agent\bin\Debug\...`，若该 wrapper 被写进生产环境，sshd 会一直调用那份旧 Agent，改了代码也不生效。排查时先确认 wrapper 内容。
 - 确保 `C:\Users\lanssh` 与 `.ssh` 存在，并设置下列 ACL。
 - 确保 `C:\Users\lanssh\AppData\Local\Temp` 存在且可写：Agent 是单文件发布，首次运行需要解压原生库。
 
@@ -322,6 +330,7 @@ exit /b %errorlevel%
 - `lanssh` 对 `authorized_keys` 只读：若它能写，就能追加 `command="cmd.exe /c ..."` 的公钥行，强制命令形同虚设。
 - `lanssh` 对 hooks 只读：hooks 外置后，即使仓库目录可写，也改不到 `pre-receive` / `post-receive`。
 - 先确认 `sshd` 的服务账户（`sc qc sshd`）；若不是 SYSTEM，把 ACL 中的 SYSTEM 追加/替换为该服务账户，保证它能读取 `authorized_keys` 与 `.ssh`。
+- 排查“公钥明明存在却 Permission denied”时，先用 `sshd -d -f <临时配置>` 起一个调试实例，日志里的 `Accepted key ... found at <路径>` 会直接给出 sshd 实际读取的路径；也可在 `sshd_config` 加 `LogLevel DEBUG3` 后看 `C:\ProgramData\ssh\logs\sshd.log`。
 
 `C:\Users\lanssh\.gitconfig` 只保留：
 

@@ -257,7 +257,10 @@ public sealed partial class GitCli
         if (text.Contains("Permission denied (publickey", StringComparison.OrdinalIgnoreCase)
             || text.Contains("publickey", StringComparison.OrdinalIgnoreCase))
         {
-            return "SSH 公钥认证失败：请确认公钥已在服务端启用、账号未停用。";
+            // 服务端“公钥没生效”与“账号被停用”在客户端看起来完全一样，
+            // 提示里要同时给出两条可执行路径，避免用户只盯着自己的账号权限。
+            return "SSH 公钥认证失败：请确认公钥已在服务端启用、账号未停用；"
+                   + "若都正常，请让管理员在服务器“设置”页点“应用 SSH 配置”重建公钥文件。";
         }
 
         if (text.Contains("Host key verification failed", StringComparison.OrdinalIgnoreCase))

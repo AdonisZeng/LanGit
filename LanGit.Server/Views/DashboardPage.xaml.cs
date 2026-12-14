@@ -31,7 +31,9 @@ public partial class DashboardPage : System.Windows.Controls.UserControl, IRefre
 
                 ApiValueText.Text = App.IsApiRunning ? "运行中" : "已停止";
                 SshValueText.Text = health.SshdRunning
-                    ? (health.SshAccountPresent ? "运行中" : "账户缺失")
+                    ? (health.SshAccountPresent
+                        ? (health.SshKeysReady ? "运行中" : "公钥未就绪")
+                        : "账户缺失")
                     : "未运行";
                 RepoValueText.Text = (await services.GetRequiredService<RepositoryService>()
                         .CountAsync().ConfigureAwait(true))
@@ -65,6 +67,10 @@ public partial class DashboardPage : System.Windows.Controls.UserControl, IRefre
                 if (!health.SshAccountPresent)
                 {
                     healthText += "；SSH 账户缺失，客户端无法克隆或推送，请在设置页重新应用 SSH 配置";
+                }
+                else if (!health.SshKeysReady)
+                {
+                    healthText += "；SSH 公钥未就绪，客户端登录会失败，请在设置页重新应用 SSH 配置";
                 }
 
                 if (!string.IsNullOrWhiteSpace(AppLog.Directory))

@@ -64,6 +64,9 @@ public sealed class SystemService
                 _settings.Config.SshUser,
                 cancellationToken)
             .ConfigureAwait(false);
+        var (sshKeysReady, sshKeysDetail) = sshAccountPresent
+            ? _sshConfig.CheckSshKeyReadiness(_settings.Config.SshUser)
+            : (false, string.Empty);
 
         // 磁盘余量按仓库实际落盘位置统计：仓库根目录可能已被迁移到其他磁盘，
         // 只看 %ProgramData% 所在卷会给出误导性的结论。
@@ -103,6 +106,11 @@ public sealed class SystemService
             details.Add($"SSH 账户 {_settings.Config.SshUser} 不存在，客户端无法克隆或推送");
         }
 
+        if (sshdRunning && sshAccountPresent && !sshKeysReady)
+        {
+            details.Add(sshKeysDetail);
+        }
+
         return new HealthDto(
             databaseWritable,
             agentPresent,
@@ -110,6 +118,7 @@ public sealed class SystemService
             sshdRunning,
             freeBytes,
             string.Join("；", details),
-            sshAccountPresent);
+            sshAccountPresent,
+            sshKeysReady);
     }
 }

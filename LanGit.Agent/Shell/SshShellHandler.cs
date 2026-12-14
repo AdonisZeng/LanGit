@@ -298,16 +298,30 @@ internal sealed partial class SshShellHandler
                 config.HooksRoot,
                 repository.Id.ToString(CultureInfo.InvariantCulture))
             .Replace('\\', '/');
-        Environment.SetEnvironmentVariable(LanEnv.GitConfigCount, "1");
+
+        // 用 GIT_CONFIG_COUNT 注入配置，而不是写 $HOME/.gitconfig。
+        // 这里不能依赖 $HOME：LanGit 用 New-LocalUser 建的账户没有可用的用户配置文件，
+        // Windows 每次登录都会分配一个临时配置文件（C:\Users\TEMP*），ProfSvc 还会把
+        // ProfileList 注册项改名成 *.bak。结果就是 ~/.gitconfig 永远落在别处、读不到。
+        // 环境注入与 $HOME 无关，也不受临时配置文件影响。
+        Environment.SetEnvironmentVariable(LanEnv.GitConfigCount, "2");
         Environment.SetEnvironmentVariable(LanEnv.GitConfigKeyPrefix + "0", "core.hooksPath");
         Environment.SetEnvironmentVariable(LanEnv.GitConfigValuePrefix + "0", hooksPath);
+
+        // 仓库由 Server（管理员）创建，而 SSH 会话以 lanssh 运行，Git 会判定 dubious ownership
+        // 并直接拒绝服务。safe.directory 必须在这里兜底，不能指望 $HOME/.gitconfig。
+        Environment.SetEnvironmentVariable(LanEnv.GitConfigKeyPrefix + "1", "safe.directory");
+        Environment.SetEnvironmentVariable(LanEnv.GitConfigValuePrefix + "1", "*");
 
         // 明确禁止 Git 弹出凭据或交互提示，避免占住 SSH 通道。
         Environment.SetEnvironmentVariable("GIT_TERMINAL_PROMPT", "0");
     }
 
     /// <summary>
-    /// 启动 Git 传输子进程。不重定向标准流，让 pack 数据在 SSH 通道中直接流转。
+    /// 启动 Git 传输子进程。
+    /// 标准流必须显式重定向并由本进程桥接：sshd 交给 Agent 的标准句柄不保证能被子进程继承，
+    /// 让子进程直接继承会出现「git 已启动、进程还活着，但协议数据一个字节都不流动」的挂起。
+    /// 早期实现依赖句柄继承，在 Windows OpenSSH 下实测会永久卡住。
     /// </summary>
     private static async Task<int> StartGitAsync(
         AgentConfig config,
@@ -323,6 +337,9 @@ internal sealed partial class SshShellHandler
                 : config.RepoRoot,
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
         };
         startInfo.ArgumentList.Add(operation);
         startInfo.ArgumentList.Add(repository.DiskPath);
@@ -331,7 +348,18 @@ internal sealed partial class SshShellHandler
         {
             using var process = new Process { StartInfo = startInfo };
             process.Start();
+
+            var toGit = BridgeAsync(Console.OpenStandardInput(), process.StandardInput.BaseStream, true);
+            var fromGit = BridgeAsync(process.StandardOutput.BaseStream, Console.OpenStandardOutput(), false);
+            var fromGitError = BridgeAsync(process.StandardError.BaseStream, Console.OpenStandardError(), false);
+
             await process.WaitForExitAsync().ConfigureAwait(false);
+
+            // 输出方向必须排空：git 退出后管道里可能还有未读的协议数据，直接返回会丢包。
+            await Task.WhenAll(fromGit, fromGitError).ConfigureAwait(false);
+            // 输入方向由客户端决定何时断开，只给有限宽限，不能因为客户端不关连接而卡住退出。
+            await Task.WhenAny(toGit, Task.Delay(2000)).ConfigureAwait(false);
+
             AgentLog.Info($"仓库 {repository.Name} 的 {operation} 结束，退出码 {process.ExitCode}。");
             return process.ExitCode;
         }
@@ -340,6 +368,47 @@ internal sealed partial class SshShellHandler
             AgentLog.Error($"启动 git {operation} 失败：{ex}");
             AgentHost.WriteError("Git 服务启动失败，请联系管理员。");
             return 1;
+        }
+    }
+
+    /// <summary>
+    /// 把 source 的字节原样搬到 destination。
+    /// Git 传输是二进制协议，只能按字节搬运，不能经过任何文本编码转换。
+    /// </summary>
+    private static async Task BridgeAsync(Stream source, Stream destination, bool closeDestination)
+    {
+        var buffer = new byte[81920];
+        try
+        {
+            while (true)
+            {
+                var read = await source.ReadAsync(buffer).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                await destination.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+                await destination.FlushAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // 对端提前断开、或进程退出导致管道被释放，都属于正常收尾，不影响退出码。
+        }
+        finally
+        {
+            if (closeDestination)
+            {
+                try
+                {
+                    // 关闭写入端，让 git 读到 EOF 并正常结束，而不是一直等更多输入。
+                    destination.Close();
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                {
+                }
+            }
         }
     }
 

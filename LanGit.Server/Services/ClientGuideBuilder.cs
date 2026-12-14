@@ -18,6 +18,7 @@ public sealed record GuideFacts(
     string ApiBindAddress,
     bool SshdRunning,
     bool SshAccountPresent,
+    bool SshKeysReady,
     bool AgentPresent,
     bool HooksComplete,
     bool DatabaseWritable,
@@ -139,6 +140,17 @@ public static class ClientGuideBuilder
         checks.Add(facts.SshAccountPresent
             ? new GuideCheck("SSH 专用账户", "已存在", "客户端通过它访问仓库。", true)
             : new GuideCheck("SSH 专用账户", "缺失", "到“设置”页点“应用 SSH 配置”创建专用账户与目录 ACL。", false));
+
+        checks.Add(!facts.SshAccountPresent
+            ? new GuideCheck("SSH 公钥", "账户缺失，无法校验", "先创建专用账户，再应用 SSH 配置。", false)
+            : facts.SshKeysReady
+                ? new GuideCheck("SSH 公钥", "已就位", "公钥文件位于 sshd 会读取的位置。", true)
+                : new GuideCheck(
+                    "SSH 公钥",
+                    "位置不匹配",
+                    "账户缺少用户配置文件注册项时，sshd 会到 C:\\Windows 下找公钥，客户端登录必然失败。"
+                    + "请以管理员身份运行 Server，到“设置”页点“应用 SSH 配置”。",
+                    false));
 
         checks.Add(facts.AgentPresent
             ? new GuideCheck("LanGit Agent", "已就位", "与 Server 同目录，推送审计由它完成。", true)

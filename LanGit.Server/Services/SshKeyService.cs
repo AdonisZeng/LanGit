@@ -289,7 +289,8 @@ public sealed class SshKeyService
                     .AppendLine();
             }
 
-            var target = _paths.GetAuthorizedKeysPath(_settings.Config.SshUser);
+            var sshUser = _settings.Config.SshUser;
+            var target = _paths.GetAuthorizedKeysPath(sshUser);
             var directory = Path.GetDirectoryName(target)!;
             Directory.CreateDirectory(directory);
 
@@ -302,7 +303,7 @@ public sealed class SshKeyService
                 .ConfigureAwait(false);
             File.Move(temp, target, overwrite: true);
             ApplyAuthorizedKeysAcl(directory, target);
-            _settings.Logger.Info($"authorized_keys 已重建，共 {rows.Count} 把启用公钥。");
+            _settings.Logger.Info($"authorized_keys 已重建，共 {rows.Count} 把启用公钥，路径：{target}。");
         }
         catch (Exception ex) when (ex is not ApiException)
         {

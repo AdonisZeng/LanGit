@@ -149,6 +149,8 @@ public sealed record SystemInfoDto(
 
 /// <summary>
 /// 健康检查结果。供管理端仪表盘与 /api/system/health 共用。
+/// SshKeysReady 表示 authorized_keys 确实落在 sshd 会读取的位置，
+/// 与 SshAccountPresent 是两件事：账户在、公钥写错地方时登录仍然会失败。
 /// </summary>
 public sealed record HealthDto(
     bool DatabaseWritable,
@@ -157,7 +159,8 @@ public sealed record HealthDto(
     bool SshdRunning,
     long DiskFreeBytes,
     string? Detail,
-    bool SshAccountPresent = true);
+    bool SshAccountPresent = true,
+    bool SshKeysReady = true);
 
 /// <summary>
 /// ProblemDetails 的扩展载荷，用于在 HTTP 错误中携带稳定错误码。

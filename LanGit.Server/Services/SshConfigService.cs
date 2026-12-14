@@ -116,10 +116,13 @@ public sealed class SshConfigService
             try
             {
                 EnsureUserProfile(user);
-                Info("SSH 账户目录已就绪。");
+                Info($"SSH 账户目录已就绪：{LanPaths.GetUserProfilePath(user)}。");
             }
             catch (Exception ex)
             {
+                // 家目录没对齐时必须停下：继续往下写 authorized_keys 会落到 sshd 不读的位置，
+                // 界面却显示“配置成功”，故障被推迟到用户第一次 push 才暴露。
+                userReady = false;
                 Fail("创建 SSH 账户目录失败：" + ex.Message);
             }
         }
@@ -154,7 +157,7 @@ public sealed class SshConfigService
             try
             {
                 WriteGitConfig(user);
-                Info($"{user} 的 .gitconfig 已写入 safe.directory。");
+                Info($"{user} 的 .gitconfig 已写入 safe.directory（兜底；实际生效的是 Agent 注入的 GIT_CONFIG_*）。");
             }
             catch (Exception ex)
             {
@@ -440,7 +443,17 @@ public sealed class SshConfigService
             environment);
     }
 
-    /// <summary>创建 lanssh 的用户目录、.ssh 与可写的 Temp。</summary>
+    /// <summary>
+    /// 创建 SSH 账户的家目录、.ssh 与可写的 Temp。
+    /// <para>
+    /// 这里刻意不注册 ProfileList，也不依赖该键：<c>New-LocalUser</c> 不创建它，手工补上也会
+    /// 被 ProfSvc 判为损坏并改名成 <c>&lt;SID&gt;.bak</c>（State=32768），之后每次登录都新建
+    /// 临时配置文件 <c>C:\Users\TEMP*</c>，于是 <c>$HOME</c> 指向别处、<c>~/.gitconfig</c> 永远读不到。
+    /// 因此本目录只承担两件事：sshd 托管块 <c>AuthorizedKeysFile</c> 的绝对路径落点，
+    /// 以及 <c>safe.directory</c>/<c>core.hooksPath</c> 的兜底。真正的 Git 配置由 Agent 用
+    /// <c>GIT_CONFIG_*</c> 环境注入，与 <c>$HOME</c> 无关。
+    /// </para>
+    /// </summary>
     private static void EnsureUserProfile(string userName)
     {
         var profile = LanPaths.GetUserProfilePath(userName);
@@ -466,6 +479,10 @@ public sealed class SshConfigService
 
     /// <summary>
     /// 写入 lanssh 的 .gitconfig。只保留 safe.directory，避免“dubious ownership”。
+    /// <para>
+    /// 这是兜底：账户没有可用配置文件时 <c>$HOME</c> 会指向 <c>C:\Users\TEMP*</c>，本文件读不到。
+    /// 真正生效的是 Agent 注入的 <c>GIT_CONFIG_*</c>，这里写只是为了交互式排障时也能正常工作。
+    /// </para>
     /// 不写 init.defaultBranch：建仓由 Server 执行。
     /// </summary>
     private void WriteGitConfig(string userName)
@@ -572,6 +589,12 @@ public sealed class SshConfigService
         }
 
         var original = await File.ReadAllTextAsync(configPath, cancellationToken).ConfigureAwait(false);
+
+        // AuthorizedKeysFile 必须是绝对路径：sshd 默认按 ProfileList 解析家目录，
+        // LanGit 创建的账户没有注册项（有也会在首次登录时被判为临时配置文件删掉），
+        // 家目录会回退到 C:\Windows，公钥写到 C:\Users\<用户>\.ssh 就永远读不到。
+        var authorizedKeys = SshHomeResolver.ToSshdPath(
+            _paths.GetAuthorizedKeysPath(userName));
         var block =
             "# BEGIN LanGit\r\n" +
             $"Match User {userName}\r\n" +
@@ -581,6 +604,7 @@ public sealed class SshConfigService
             "    AllowAgentForwarding no\r\n" +
             "    PermitTTY no\r\n" +
             "    X11Forwarding no\r\n" +
+            $"    AuthorizedKeysFile {authorizedKeys}\r\n" +
             "# END LanGit\r\n";
 
         const string begin = "# BEGIN LanGit";
@@ -639,6 +663,59 @@ public sealed class SshConfigService
 
         messages.Add("失败：重启 sshd 失败：" + restart.Output);
         return (false, messages);
+    }
+
+    /// <summary>
+    /// 校验 SSH 公钥通道是否真的可用：sshd 托管块里有指向 authorized_keys 的绝对路径，
+    /// 且该文件确实存在。只查账户存在远远不够——账户在、公钥写错地方，登录照样失败。
+    /// </summary>
+    public (bool Ready, string Detail) CheckSshKeyReadiness(string userName)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return (true, "非 Windows 平台不校验 authorized_keys 位置。");
+        }
+
+        var keysPath = _paths.GetAuthorizedKeysPath(userName);
+        var expected = SshHomeResolver.ToSshdPath(keysPath);
+        var configPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ssh",
+            "sshd_config");
+
+        string? configured = null;
+        try
+        {
+            if (File.Exists(configPath))
+            {
+                foreach (var line in File.ReadAllLines(configPath))
+                {
+                    var trimmed = line.Trim();
+                    if (trimmed.StartsWith("AuthorizedKeysFile", StringComparison.OrdinalIgnoreCase))
+                    {
+                        configured = trimmed["AuthorizedKeysFile".Length..].Trim();
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (false, $"无法读取 sshd_config 校验公钥路径：{ex.Message}");
+        }
+
+        if (!string.Equals(configured, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            return (false,
+                $"sshd 未指向 {expected}（当前为 {configured ?? "默认按家目录解析"}），"
+                + "公钥可能写在 sshd 不会读取的位置；请以管理员身份运行 Server 后重新应用 SSH 配置。");
+        }
+
+        if (!File.Exists(keysPath))
+        {
+            return (false, $"未找到 {keysPath}，客户端无法通过公钥登录；请重新应用 SSH 配置。");
+        }
+
+        return (true, $"公钥文件就绪：{keysPath}。");
     }
 
     /// <summary>读取 OpenSSH DefaultShell 注册表值。</summary>

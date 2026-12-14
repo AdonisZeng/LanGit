@@ -31,6 +31,7 @@ public partial class ClientGuidePage : System.Windows.Controls.UserControl, IRef
 
         var sshdRunning = false;
         var accountPresent = false;
+        var keysReady = false;
         var agentPresent = false;
         var hooksComplete = true;
         var databaseWritable = true;
@@ -55,6 +56,7 @@ public partial class ClientGuidePage : System.Windows.Controls.UserControl, IRef
                         .GetHealthAsync().ConfigureAwait(true);
                     sshdRunning = health.SshdRunning;
                     accountPresent = health.SshAccountPresent;
+                    keysReady = health.SshKeysReady;
                     agentPresent = health.AgentPresent;
                     hooksComplete = health.HooksComplete;
                     databaseWritable = health.DatabaseWritable;
@@ -92,6 +94,7 @@ public partial class ClientGuidePage : System.Windows.Controls.UserControl, IRef
             config.ApiBindAddress,
             sshdRunning,
             accountPresent,
+            keysReady,
             agentPresent,
             hooksComplete,
             databaseWritable,

@@ -127,14 +127,20 @@ public sealed class LanPaths
     /// <summary>指定 SSH 账户的 authorized_keys 路径。</summary>
     public string GetAuthorizedKeysPath(string sshUser)
     {
-        return Path.Combine(GetUserProfilePath(sshUser), ".ssh", "authorized_keys");
+        return SshHomeResolver.GetAuthorizedKeysPath(sshUser);
     }
 
-    /// <summary>指定 SSH 账户的用户目录。</summary>
+    /// <summary>
+    /// 指定 SSH 账户的家目录，即 LanGit 创建并管理 ACL 的位置。
+    /// <para>
+    /// 不要用 sshd 的 ProfileList 解析结果：<c>New-LocalUser</c> 不写该注册项，
+    /// 手工补上也会在账户首次 SSH 登录时被判为临时配置文件并删除，路径会来回漂移。
+    /// 公钥的可见性改由 sshd 托管块的 <c>AuthorizedKeysFile</c> 绝对路径保证。
+    /// </para>
+    /// </summary>
     public static string GetUserProfilePath(string sshUser)
     {
-        var systemDrive = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
-        return Path.Combine(systemDrive, "Users", sshUser);
+        return SshHomeResolver.GetUserHomePath(sshUser);
     }
 
     /// <summary>
