@@ -1,11 +1,15 @@
 <#
 .SYNOPSIS
-    发布 LanGit 并生成可选择组件的安装程序。
+    发布 LanGit 并生成两个独立安装程序（服务器端 / 客户端）。
 .DESCRIPTION
     先 dotnet publish 服务端（Server + Agent）与客户端（Studio），
-    再调用 Inno Setup 的 ISCC.exe 生成 dist\installer\LanGit-Setup-<版本>.exe。
+    再用同一份 installer\LanGit.iss 以 /DMyTarget=server|client 编译两次，产出：
+      dist\installer\LanGit-Server-Setup-<版本>.exe
+      dist\installer\LanGit-Client-Setup-<版本>.exe
+    两个包分别只包含对应组件，程序内更新只下载与自己相关的那一个。
+    SHA256SUMS.txt 会写入两行校验值。
 .PARAMETER Version
-    安装程序版本号，默认 0.3.0。
+    安装程序版本号，默认 0.4.0。
 .PARAMETER SkipPublish
     跳过 dotnet publish，直接使用现有 dist 产物编译安装包。
 .PARAMETER SkipInstaller
@@ -13,7 +17,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.3.0',
+    [string]$Version = '0.4.0',
     [switch]$SkipPublish,
     [switch]$SkipInstaller
 )
@@ -83,22 +87,40 @@ if (-not $iscc) {
     throw '未找到 Inno Setup 6 的 ISCC.exe。请先安装：winget install JRSoftware.InnoSetup'
 }
 
-& $iscc "/DMyAppVersion=$Version" $issPath
-if ($LASTEXITCODE -ne 0) {
-    throw "安装包编译失败，ISCC 退出码 $LASTEXITCODE"
+# 两个安装包分别只含服务器端与客户端；文件名由 .iss 里的 MyTarget 决定。
+$targets = @(
+    @{ Target = 'server'; BaseName = "LanGit-Server-Setup-$Version" },
+    @{ Target = 'client'; BaseName = "LanGit-Client-Setup-$Version" }
+)
+$installerDir = Join-Path $root 'dist\installer'
+foreach ($item in $targets) {
+    $stale = Join-Path $installerDir ($item.BaseName + '.exe')
+    if (Test-Path $stale) {
+        Remove-Item $stale -Force
+    }
+
+    & $iscc "/DMyAppVersion=$Version" "/DMyTarget=$($item.Target)" $issPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "安装包编译失败（$($item.Target)），ISCC 退出码 $LASTEXITCODE"
+    }
 }
 
-$setup = Get-ChildItem (Join-Path $root 'dist\installer\LanGit-Setup-*.exe') |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
-if (-not $setup) {
-    throw 'ISCC 执行成功，但未找到 dist\installer\LanGit-Setup-*.exe'
+$setups = foreach ($item in $targets) {
+    $path = Join-Path $installerDir ($item.BaseName + '.exe')
+    if (-not (Test-Path $path)) {
+        throw "ISCC 执行成功，但未找到 $path"
+    }
+
+    Get-Item $path
 }
 
-$hash = Get-FileHash $setup.FullName -Algorithm SHA256
-$hashFile = Join-Path $setup.DirectoryName 'SHA256SUMS.txt'
-$hashLine = "$($hash.Hash.ToLowerInvariant())  $($setup.Name)"
-Set-Content -Path $hashFile -Value $hashLine -Encoding ascii
-Write-Host "安装包：$($setup.FullName)"
-Write-Host "SHA256：$($hash.Hash)"
+$hashFile = Join-Path $installerDir 'SHA256SUMS.txt'
+$hashLines = foreach ($setup in $setups) {
+    $hash = Get-FileHash $setup.FullName -Algorithm SHA256
+    "$($hash.Hash.ToLowerInvariant())  $($setup.Name)"
+    Write-Host "安装包：$($setup.FullName)"
+    Write-Host "SHA256：$($hash.Hash)"
+}
+
+Set-Content -Path $hashFile -Value $hashLines -Encoding ascii
 Write-Host "校验文件：$hashFile"

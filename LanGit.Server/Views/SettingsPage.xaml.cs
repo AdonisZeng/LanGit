@@ -494,7 +494,7 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
 
         try
         {
-            var result = await GitHubUpdateService.CheckAsync();
+            var result = await GitHubUpdateService.CheckAsync(UpdateTarget.Server);
             UpdateCurrentVersionText.Text = $"当前版本：{result.CurrentVersion}";
             if (result.IsUpdateAvailable)
             {

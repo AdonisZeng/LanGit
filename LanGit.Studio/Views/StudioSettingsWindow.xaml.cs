@@ -84,7 +84,7 @@ public partial class StudioSettingsWindow : Window
 
         try
         {
-            var result = await GitHubUpdateService.CheckAsync();
+            var result = await GitHubUpdateService.CheckAsync(UpdateTarget.Client);
             CurrentVersionText.Text = $"当前版本：{result.CurrentVersion}";
             if (result.IsUpdateAvailable)
             {

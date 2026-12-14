@@ -159,9 +159,10 @@ public partial class LoginView : UserControl
         ShowError(null);
         try
         {
-            var result = await GitHubUpdateService.CheckAsync();
+            var result = await GitHubUpdateService.CheckAsync(UpdateTarget.Client);
             ShowError(result.IsUpdateAvailable
-                ? $"发现新版本 {result.LatestVersion}（当前 {result.CurrentVersion}）。请从 {result.ReleasePageUrl} 下载安装包。"
+                ? $"发现新版本 {result.LatestVersion}（当前 {result.CurrentVersion}）。"
+                  + $"请从 {result.ReleasePageUrl} 下载客户端安装包。"
                 : $"当前已是最新版本（{result.CurrentVersion}）。");
         }
         catch (Exception ex)

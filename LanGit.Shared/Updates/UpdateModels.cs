@@ -1,6 +1,9 @@
 namespace LanGit.Shared.Updates;
 
-/// <summary>一次更新检查的结果。</summary>
+/// <summary>
+/// 一次更新检查的结果。
+/// 安装包按组件拆分：服务器端与客户端各一个资产，只下载自己需要的那个。
+/// </summary>
 public sealed record UpdateCheckResult(
     SemanticVersion CurrentVersion,
     SemanticVersion LatestVersion,
@@ -8,6 +11,7 @@ public sealed record UpdateCheckResult(
     string ReleaseName,
     string ReleaseNotes,
     string ReleasePageUrl,
+    UpdateTarget Target,
     string? InstallerAssetName,
     string? InstallerDownloadUrl,
     long InstallerSize,
@@ -32,7 +36,7 @@ public readonly record struct UpdateProgress(long ReceivedBytes, long? TotalByte
         : null;
 }
 
-/// <summary>安装目标，决定传给 Inno Setup 的组件名。</summary>
+/// <summary>安装目标，决定下载哪个安装包、传给 Inno Setup 的组件名。</summary>
 public enum UpdateTarget
 {
     /// <summary>客户端（Studio）。</summary>

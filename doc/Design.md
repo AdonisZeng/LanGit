@@ -1199,10 +1199,11 @@ User 1 ─── n AuditEntry
 ### 10.2 发布命令
 
 ```powershell
-dotnet publish .\LanGit.Server\LanGit.Server.csproj -c Release
-dotnet publish .\LanGit.Agent\LanGit.Agent.csproj -c Release
-dotnet publish .\LanGit.Studio\LanGit.Studio.csproj -c Release
+pwsh .\installer\build.ps1 -Version <版本>
 ```
+
+`build.ps1` 先 `dotnet publish` 三个入口项目到 `dist\`，再用同一份 `installer\LanGit.iss` 以
+`/DMyTarget=server` 与 `/DMyTarget=client` 各编译一次，产出两个独立安装包。
 
 分发结构：
 
@@ -1212,9 +1213,25 @@ LanGit-Server/
 └── LanGit.Agent.exe
 LanGit-Studio/
 └── LanGit.Studio.exe
+installer/
+├── LanGit-Server-Setup-<版本>.exe   ← 只含服务器端
+├── LanGit-Client-Setup-<版本>.exe   ← 只含客户端
+└── SHA256SUMS.txt                   ← 两行，两个安装包各一行
 ```
 
 Agent 是内部辅助程序，不是用户入口；Server 与 Agent 必须放在同一目录。
+
+**为什么拆成两个安装包**
+
+- 程序内更新直接读 GitHub Releases 下载安装包；整包里客户端与服务端各占一半，
+  只升一半的机器要白下载另一组件（整包约 126 MB，服务器端包约 84 MB、客户端包约 44 MB）。
+- 拆包后 Server 只下载 `LanGit-Server-Setup-*`，Studio 只下载 `LanGit-Client-Setup-*`。
+- 两个包共用同一个 `AppId`、装到同一目录（`{autopf}\LanGit`），因此可以先装一个再追加另一个，
+  卸载信息仍只有一份，卸载会同时删掉两个组件的文件。
+- 两个包都不定义 `[Components]`：单组件包不需要选择页。旧客户端启动安装包时仍会传
+  `/COMPONENTS=server|client`，未定义组件时该参数被忽略；若定义了组件，参数与组件名不匹配
+  会导致一个文件都不装。
+- 包名由组件前缀区分，更新检查按前缀挑资产；旧版整合包名 `LanGit-Setup-*` 仅作为兜底兼容保留。
 
 发布附加要求：
 
@@ -1233,8 +1250,9 @@ Set-Service sshd -StartupType Automatic
 ```
 
 2. 安装 Git for Windows（2.35.2+），确保 `git.exe` 可用。
-3. 将 `LanGit.Server.exe` 与 `LanGit.Agent.exe` 放到固定目录（建议 `C:\Program Files\LanGit\`）。
-4. 右键以管理员身份运行 Server，按向导完成配置。
+3. 运行 `LanGit-Server-Setup-<版本>.exe`（只含 `LanGit.Server.exe` 与 `LanGit.Agent.exe`，
+   默认装到 `C:\Program Files\LanGit\`）。
+4. 从开始菜单以管理员身份运行 Server，按向导完成配置。
 5. 在设置页复制示例克隆地址，发给团队成员；或直接在 Studio 中登录。
 
 离线内网注意：
@@ -1245,7 +1263,8 @@ Set-Service sshd -StartupType Automatic
 
 ### 10.4 客户端部署
 
-1. 将 `LanGit.Studio.exe` 发给成员，双击运行。
+1. 将 `LanGit-Client-Setup-<版本>.exe` 发给成员（只含 `LanGit.Studio.exe`，约 44 MB），
+   双击安装后从开始菜单运行；也可以直接分发 `LanGit.Studio.exe` 单文件。
 2. 输入服务器地址、账号密码。
 3. 首次克隆时自动生成并上传 SSH 公钥，不依赖 `ssh-keygen`。
 4. 无需安装 .NET、Git、OpenSSH Client。
@@ -1256,7 +1275,9 @@ Set-Service sshd -StartupType Automatic
 
 1. 停止 Server；必要时停止 `sshd` 防止推送。
 2. 用 `VACUUM INTO` 备份数据库，并复制 `config\` 与 `repos\`。
-3. 替换 `LanGit.Server.exe` 与 `LanGit.Agent.exe`。
+3. 运行 `LanGit-Server-Setup-<版本>.exe` 覆盖安装（或在 Server“设置 → 程序更新”里下载安装），
+   替换 `LanGit.Server.exe` 与 `LanGit.Agent.exe`；客户端用 `LanGit-Client-Setup-<版本>.exe`
+   或 Studio 内的更新入口，两者互不影响、各自只下载自己的包。
 4. 启动 Server，自动执行迁移；失败则不启动 API，按提示恢复备份。
 5. 校验 `authorized_keys`、hooks、`sshd` 配置。
 

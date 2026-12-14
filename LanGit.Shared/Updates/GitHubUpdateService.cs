@@ -17,8 +17,12 @@ public static class GitHubUpdateService
 {
     private static readonly HttpClient Http = CreateHttpClient();
 
-    /// <summary>查询最新稳定 Release，并与当前程序版本比较。</summary>
+    /// <summary>
+    /// 查询最新稳定 Release，并与当前程序版本比较。
+    /// 安装包按组件拆分，target 决定选用哪个资产（服务器端 / 客户端）。
+    /// </summary>
     public static async Task<UpdateCheckResult> CheckAsync(
+        UpdateTarget target,
         CancellationToken cancellationToken = default)
     {
         using var timeout = CreateLinkedTimeout(
@@ -50,8 +54,9 @@ public static class GitHubUpdateService
             var release = await response.Content
                 .ReadFromJsonAsync<GitHubRelease>(timeout.Token)
                 .ConfigureAwait(false);
-            return BuildResult(release
-                               ?? throw new UpdateException("GitHub 返回了空的 Release 数据。"));
+            return BuildResult(
+                release ?? throw new UpdateException("GitHub 返回了空的 Release 数据。"),
+                target);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -82,8 +87,11 @@ public static class GitHubUpdateService
         }
 
         var installerName = Path.GetFileName(update.InstallerAssetName!);
-        if (!installerName.StartsWith(
-                UpdateConstants.InstallerAssetPrefix, StringComparison.OrdinalIgnoreCase)
+        // 允许当前组件的包名，也允许旧版整合包名（升级路径不断）。
+        if ((!installerName.StartsWith(
+                 UpdateConstants.InstallerPrefix(update.Target), StringComparison.OrdinalIgnoreCase)
+             && !installerName.StartsWith(
+                 UpdateConstants.LegacyInstallerAssetPrefix, StringComparison.OrdinalIgnoreCase))
             || !installerName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             throw new UpdateException("Release 中的安装包文件名不符合约定。");
@@ -136,7 +144,9 @@ public static class GitHubUpdateService
     }
 
     /// <summary>
-    /// 启动 Inno Setup 安装程序，并按组件预选服务器端或客户端。
+    /// 启动 Inno Setup 安装程序。
+    /// 新安装包本身就是单组件包，不再有组件选择页，<c>/COMPONENTS</c> 会被忽略；
+    /// 该参数只为兼容旧版整合安装包（内含 server/client 两个组件，需要预选）。
     /// 调用方应在成功后退出当前进程，让安装程序替换文件并重新启动。
     /// </summary>
     public static void LaunchInstaller(string installerPath, UpdateTarget target)
@@ -173,7 +183,7 @@ public static class GitHubUpdateService
         }
     }
 
-    private static UpdateCheckResult BuildResult(GitHubRelease release)
+    private static UpdateCheckResult BuildResult(GitHubRelease release, UpdateTarget target)
     {
         if (release.PreRelease || release.Draft)
         {
@@ -194,14 +204,7 @@ public static class GitHubUpdateService
                 UpdateConstants.ChecksumAssetName,
                 StringComparison.OrdinalIgnoreCase));
 
-        var expectedInstallerName = UpdateConstants.InstallerAssetPrefix + latestVersion + ".exe";
-        var installer = assets.FirstOrDefault(
-                x => string.Equals(x.Name, expectedInstallerName, StringComparison.OrdinalIgnoreCase))
-            ?? assets.FirstOrDefault(
-                x => x.Name is not null
-                     && x.Name.StartsWith(
-                         UpdateConstants.InstallerAssetPrefix, StringComparison.OrdinalIgnoreCase)
-                     && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+        var installer = SelectInstaller(assets, target, latestVersion);
 
         var installerUrl = string.IsNullOrWhiteSpace(installer?.BrowserDownloadUrl)
             ? null
@@ -214,7 +217,8 @@ public static class GitHubUpdateService
             && (installer is null || installerUrl is null || checksum is null || checksumUrl is null))
         {
             throw new UpdateException(
-                "最新 Release 缺少 LanGit-Setup-<版本>.exe 或 SHA256SUMS.txt，无法自动更新。");
+                $"最新 Release 缺少 {UpdateConstants.InstallerAssetName(target, "<版本>")}"
+                + " 或 SHA256SUMS.txt，无法自动更新。");
         }
 
         return new UpdateCheckResult(
@@ -226,10 +230,40 @@ public static class GitHubUpdateService
             string.IsNullOrWhiteSpace(release.HtmlUrl)
                 ? UpdateConstants.ReleasesPageUrl
                 : release.HtmlUrl,
+            target,
             installer?.Name,
             installerUrl,
             installer?.Size ?? 0,
             checksumUrl);
+    }
+
+    /// <summary>
+    /// 在 Release 资产里挑选当前组件对应的安装包。
+    /// 优先精确匹配 <c>LanGit-{Server|Client}-Setup-&lt;版本&gt;.exe</c>；
+    /// 其次接受同组件的其他版本号命名（旧客户端按资产名兜底）；
+    /// 最后才回退到旧版整合安装包 <c>LanGit-Setup-&lt;版本&gt;.exe</c>。
+    /// 旧包同时含客户端与服务器端，体积大但能保证升级路径不断。
+    /// </summary>
+    private static GitHubAsset? SelectInstaller(
+        GitHubAsset[] assets,
+        UpdateTarget target,
+        SemanticVersion latestVersion)
+    {
+        var exeAssets = assets
+            .Where(x => x.Name is not null
+                        && x.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var prefix = UpdateConstants.InstallerPrefix(target);
+        var expectedName = UpdateConstants.InstallerAssetName(target, latestVersion.ToString());
+
+        return exeAssets.FirstOrDefault(
+                   x => string.Equals(x.Name, expectedName, StringComparison.OrdinalIgnoreCase))
+               ?? exeAssets.FirstOrDefault(
+                   x => x.Name!.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+               ?? exeAssets.FirstOrDefault(
+                   x => x.Name!.StartsWith(
+                       UpdateConstants.LegacyInstallerAssetPrefix,
+                       StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task<string> DownloadChecksumAsync(
