@@ -104,6 +104,11 @@ public static class SshHomeResolver
     /// <summary>把账户名解析为 SID 字符串；账户不存在时返回 null。</summary>
     private static string? TryGetSid(string userName)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
         try
         {
             var sid = new NTAccount(userName).Translate(typeof(SecurityIdentifier));

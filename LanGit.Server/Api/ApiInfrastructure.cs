@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LanGit.Shared;
 using Microsoft.AspNetCore.Http;
 
 namespace LanGit.Server.Api;
@@ -36,6 +37,45 @@ public static class ApiResponseWriter
                 JsonSerializerOptions.Web,
                 context.RequestAborted)
             .ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// 全请求客户端版本门槛。客户端每个请求都携带 X-LanGit-Client-Version，
+/// 避免只校验登录、旧 Token 在服务端提高最低版本后仍可继续使用。
+/// </summary>
+public sealed class ClientVersionMiddleware
+{
+    private readonly RequestDelegate _next;
+
+    /// <summary>创建版本校验中间件。</summary>
+    public ClientVersionMiddleware(RequestDelegate next)
+    {
+        _next = next;
+    }
+
+    /// <summary>校验客户端版本请求头。</summary>
+    public async Task InvokeAsync(HttpContext context)
+    {
+        var header = context.Request.Headers["X-LanGit-Client-Version"].ToString();
+        if (!string.IsNullOrWhiteSpace(header))
+        {
+            var normalized = header.Split('-')[0].Trim();
+            if (Version.TryParse(normalized, out var client)
+                && Version.TryParse(LanGitConstants.MinClientVersion, out var minimum)
+                && client < minimum)
+            {
+                await ApiResponseWriter.WriteProblemAsync(
+                        context,
+                        400,
+                        ApiErrorCodes.ClientVersionTooLow,
+                        $"客户端版本过低，请升级到 {LanGitConstants.MinClientVersion} 或更高版本。")
+                    .ConfigureAwait(false);
+                return;
+            }
+        }
+
+        await _next(context).ConfigureAwait(false);
     }
 }
 

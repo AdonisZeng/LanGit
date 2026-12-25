@@ -9,7 +9,7 @@
 ; 该目录不随卸载删除，便于升级后回溯上一次运行的问题。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.0"
+  #define MyAppVersion "0.4.1"
 #endif
 
 ; 安装目标：server = 服务器端（Server + Agent），client = 客户端（Studio）。
@@ -74,6 +74,8 @@ Source: "..\dist\LanGit-Server\LanGit.Server.exe"; DestDir: "{app}"; Flags: igno
 Source: "..\dist\LanGit-Server\LanGit.Agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 #else
 Source: "..\dist\LanGit-Studio\LanGit.Studio.exe"; DestDir: "{app}"; Flags: ignoreversion
+; 客户端零依赖：随包携带 MinGit（git.exe 与 ssh.exe），目标机无需预装 Git/OpenSSH。
+Source: "..\dist\LanGit-Studio\mingit\*"; DestDir: "{app}\mingit"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 
 [Icons]

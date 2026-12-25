@@ -22,8 +22,11 @@ public static class RepositoryLock
             locksRoot,
             repositoryId.ToString(CultureInfo.InvariantCulture) + ".lock");
         var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        var firstAttempt = true;
+        // 即使 timeout 为 0（非阻塞探测）也必须先尝试打开一次。
+        while (firstAttempt || DateTime.UtcNow < deadline)
         {
+            firstAttempt = false;
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
@@ -31,6 +34,11 @@ public static class RepositoryLock
             }
             catch (IOException)
             {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    break;
+                }
+
                 await Task.Delay(250, cancellationToken).ConfigureAwait(false);
             }
         }

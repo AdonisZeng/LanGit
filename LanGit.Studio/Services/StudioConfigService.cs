@@ -194,6 +194,13 @@ public sealed class StudioConfigService
         }
     }
 
+    /// <summary>清空已信任的服务器主机指纹，下次连接需要重新确认。</summary>
+    public void ClearKnownHosts()
+    {
+        Directory.CreateDirectory(Root);
+        File.WriteAllText(KnownHostsPath, string.Empty);
+    }
+
     /// <summary>补齐密钥路径默认值。</summary>
     private void EnsureSshDefaults()
     {

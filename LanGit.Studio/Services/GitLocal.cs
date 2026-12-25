@@ -22,7 +22,14 @@ public sealed record CommitFileChange(string Path, string Status, string StatusT
 public sealed record CommitFileDiff(string Path, string Status, string Patch, bool Truncated, string? Error);
 
 /// <summary>差异中的一行：Kind 为 +（新增）、-（删除）、@（片区头）或空格（上下文）。</summary>
-public sealed record DiffLineRow(string Kind, string Sign, string OldLineNo, string NewLineNo, string Text, bool IsAdded, bool IsRemoved);
+public sealed record DiffLineRow(string Kind, string Sign, string OldLineNo, string NewLineNo, string Text, bool IsAdded, bool IsRemoved)
+{
+    /// <summary>
+    /// 单列行号：新增与上下文取新文件行号，删除取旧文件行号，
+    /// 片区头与“无换行符”提示不显示行号。
+    /// </summary>
+    public string LineNo => string.IsNullOrEmpty(NewLineNo) ? OldLineNo : NewLineNo;
+}
 
 /// <summary>
 /// 基于 LibGit2Sharp 的本地仓库操作。每次调用独立打开/释放仓库，
@@ -495,6 +502,15 @@ public static class GitLocal
         repo.Branches.Update(
             branch,
             updater => updater.TrackedBranch = "refs/remotes/" + remoteName + "/" + branchName);
+    }
+
+    /// <summary>读取指定远端的 URL；远端不存在时返回 null。</summary>
+    public static string? GetRemoteUrl(string path, string remoteName)
+    {
+        using var repo = new Repository(path);
+        return repo.Network.Remotes
+            .FirstOrDefault(x => string.Equals(x.Name, remoteName, StringComparison.OrdinalIgnoreCase))
+            ?.Url;
     }
 
     /// <summary>当前分支跟踪的远端名；没有上游时返回 null。</summary>

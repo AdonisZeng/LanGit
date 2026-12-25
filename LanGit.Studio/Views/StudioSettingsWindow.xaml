@@ -51,7 +51,9 @@
                         <TextBox x:Name="PublicKeyBox" />
                         <TextBlock Text="known_hosts 路径" Style="{StaticResource FieldLabel}" Margin="0,10,0,5" />
                         <TextBox x:Name="KnownHostsBox" IsReadOnly="True" />
-                        <TextBlock Text="网络操作使用 git.exe 与托管生成的 RSA 密钥；本地提交、历史与分支使用 LibGit2Sharp。"
+                        <Button Style="{StaticResource BaseButton}" Content="清除已信任主机指纹"
+                                HorizontalAlignment="Left" Margin="0,8,0,0" Click="ClearKnownHosts_Click" />
+                        <TextBlock Text="网络操作使用随客户端携带的 MinGit 与托管生成的 RSA 密钥；本地提交、历史与分支使用 LibGit2Sharp。"
                                    Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,10,0,0" />
                     </StackPanel>
                 </Border>

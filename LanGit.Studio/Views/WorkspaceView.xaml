@@ -7,6 +7,8 @@
     <UserControl.Resources>
         <styles:StatusBrushConverter x:Key="StatusBrush" />
         <styles:BoolToVisibilityConverter x:Key="BoolToVis" />
+        <styles:RepoStateTextConverter x:Key="RepoStateText" />
+        <styles:RepoStateVisibilityConverter x:Key="RepoStateVis" />
         <Style x:Key="DiffLineGrid" TargetType="Grid">
             <Setter Property="MinHeight" Value="17" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
@@ -196,6 +198,10 @@
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Style="{StaticResource NavLabel}" />
                                         <TextBlock Text="{Binding MyAccess, TargetNullValue=公开}" Style="{StaticResource CaptionText}" />
+                                        <TextBlock Text="{Binding State, Converter={StaticResource RepoStateText}}"
+                                                   Foreground="{DynamicResource Warning}"
+                                                   Visibility="{Binding State, Converter={StaticResource RepoStateVis}}"
+                                                   Style="{StaticResource CaptionText}" />
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>
@@ -476,21 +482,16 @@
                                                 <DataTemplate>
                                                     <Grid Style="{StaticResource DiffLineGrid}">
                                                         <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="40" />
-                                                            <ColumnDefinition Width="40" />
+                                                            <ColumnDefinition Width="44" />
                                                             <ColumnDefinition Width="16" />
                                                             <ColumnDefinition Width="*" />
                                                         </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding OldLineNo}" Style="{StaticResource CaptionText}"
+                                                        <TextBlock Text="{Binding LineNo}" Style="{StaticResource CaptionText}"
                                                                    TextAlignment="Right" Margin="0,0,6,0"
                                                                    VerticalAlignment="Center" />
-                                                        <TextBlock Grid.Column="1" Text="{Binding NewLineNo}"
-                                                                   Style="{StaticResource CaptionText}"
-                                                                   TextAlignment="Right" Margin="0,0,6,0"
-                                                                   VerticalAlignment="Center" />
-                                                        <TextBlock Grid.Column="2" Text="{Binding Sign}"
+                                                        <TextBlock Grid.Column="1" Text="{Binding Sign}"
                                                                    Style="{StaticResource DiffSignText}" />
-                                                        <TextBlock Grid.Column="3" Text="{Binding Text}"
+                                                        <TextBlock Grid.Column="2" Text="{Binding Text}"
                                                                    FontFamily="{StaticResource MonoFont}" FontSize="11.5"
                                                                    Foreground="{DynamicResource TextPrimary}"
                                                                    TextWrapping="NoWrap" Padding="2,1,14,1" />
@@ -750,6 +751,10 @@
                             </DockPanel>
                             <TextBlock x:Name="RemoteHintText" Style="{StaticResource CaptionText}"
                                        TextWrapping="Wrap" Margin="0,8,0,0" />
+                            <Button x:Name="RemoteRepairButton" Style="{StaticResource GhostButton}"
+                                    Content="修复服务器远端地址" HorizontalAlignment="Left"
+                                    Margin="0,8,0,0" Click="RepairRemote_Click"
+                                    ToolTip="服务器地址、SSH 端口或账户变化后，把本地远端改到当前服务器地址" />
                         </StackPanel>
                     </Border>
 

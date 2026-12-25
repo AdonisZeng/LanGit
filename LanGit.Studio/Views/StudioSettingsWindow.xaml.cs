@@ -50,6 +50,40 @@ public partial class StudioSettingsWindow : Window
         }
     }
 
+    /// <summary>清空已信任主机指纹，用于服务器重装或更换主机密钥后重新确认。</summary>
+    private void ClearKnownHosts_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(
+                this,
+                "清除后下次连接服务器会重新显示主机指纹确认。是否继续？",
+                "清除已信任主机指纹",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            App.ConfigService.ClearKnownHosts();
+            MessageBox.Show(
+                this,
+                "已清除。下次连接服务器时会重新请求确认主机指纹。",
+                "清除已信任主机指纹",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                this,
+                "清除失败：" + ex.Message,
+                "清除已信任主机指纹",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+    }
+
     /// <summary>确认后的配置副本。</summary>
     public StudioConfig? Result { get; private set; }
 

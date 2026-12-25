@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using LanGit.Shared;
+using LanGit.Shared.Diagnostics;
+using LanGit.Shared.Updates;
 using LanGit.Studio.Services;
 using LanGit.Ui.Theming;
 using Microsoft.Win32;
@@ -34,7 +37,7 @@ public partial class WorkspaceView : UserControl
 {
     private readonly ApiClient _api;
     private readonly UserDto _user;
-    private readonly SystemInfoDto _system;
+    private SystemInfoDto _system;
     private readonly StudioConfigService _configService;
     private GitCli _gitCli;
     private string? _currentPath;
@@ -46,6 +49,12 @@ public partial class WorkspaceView : UserControl
     private string? _selectedCommitSha;
     private string? _selectedFilePath;
     private int _diffRequestId;
+    private int _repoDetailsRequestId;
+    private int _repositoryRefreshId;
+    private bool _sessionExpiredHandled;
+    private bool _operationBusy;
+    private List<RepositoryDto> _serverRepos = new();
+    private readonly DispatcherTimer _tokenRefreshTimer;
     private List<RemoteInfo> _remotes = new();
     private GitHubRemote? _github;
     private RemoteInfo? _serverRemote;
@@ -62,25 +71,24 @@ public partial class WorkspaceView : UserControl
         _gitCli = new GitCli(
             configService.Config.GitPath,
             configService.Config.SshPrivateKeyPath,
-            configService.KnownHostsPath);
+            configService.KnownHostsPath,
+            ApproveHostKey);
         InitializeComponent();
         ServerUserText.Text = $"{context.User.DisplayName} · {context.User.Role}";
-        InfoServerUrl.Text = context.Api.ServerUrl;
-        InfoServerVersion.Text = context.System.ServerVersion;
-        InfoMinClient.Text = context.System.MinClientVersion;
-        InfoSsh.Text = (context.System.SshConfigured ? "就绪 " : "未就绪 ")
-                       + context.System.SshUser + " : " + context.System.SshPort;
-        if (context.System.SshConfigured)
-        {
-            InfoSsh.Foreground = (System.Windows.Media.Brush)FindResource("Success");
-        }
-        else
-        {
-            InfoSsh.Foreground = (System.Windows.Media.Brush)FindResource("Warning");
-        }
+        ApplyServerInfo(context.System);
 
         AuditCard.Visibility = _isAdmin ? Visibility.Visible : Visibility.Collapsed;
-        Loaded += async (_, _) => await InitializeAsync();
+        _tokenRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(4) };
+        _tokenRefreshTimer.Tick += TokenRefresh_Tick;
+        Loaded += async (_, _) =>
+        {
+            await InitializeAsync();
+            if (!_sessionExpiredHandled)
+            {
+                _tokenRefreshTimer.Start();
+            }
+        };
+        Unloaded += (_, _) => _tokenRefreshTimer.Stop();
     }
 
     /// <summary>请求退出登录。</summary>
@@ -89,11 +97,26 @@ public partial class WorkspaceView : UserControl
     /// <summary>初始化：加载服务器仓库与本地仓库。</summary>
     private async Task InitializeAsync()
     {
+        await RunOperationAsync(InitializeCoreAsync);
+    }
+
+    /// <summary>初始化：加载服务器仓库与本地仓库。</summary>
+    private async Task InitializeCoreAsync()
+    {
         await LoadServerRepositoriesAsync();
+        if (_sessionExpiredHandled)
+        {
+            return;
+        }
+
         LoadLocalRepositories();
         if (_isAdmin)
         {
             await LoadAuditAsync();
+            if (_sessionExpiredHandled)
+            {
+                return;
+            }
         }
 
         if (_configService.Config.LocalRepositories.FirstOrDefault(Directory.Exists) is { } first)
@@ -106,25 +129,177 @@ public partial class WorkspaceView : UserControl
         }
     }
 
-    /// <summary>加载服务器仓库列表。</summary>
-    private async Task LoadServerRepositoriesAsync()
+    /// <summary>
+    /// 加载服务器仓库列表。刷新时保留仍然存在的选中仓库并重读其详情；
+    /// 选中的仓库已被服务端删除时，清空右栏和“服务器”页里属于它的残留信息。
+    /// </summary>
+    private async Task<bool> LoadServerRepositoriesAsync()
     {
         try
         {
             var repositories = await _api.GetRepositoriesAsync();
+            // 在请求返回后再取当前选择：等待期间用户可能已经点了别的仓库。
+            var selectedId = (ServerRepoList.SelectedItem as RepositoryDto)?.Id;
+            _serverRepos = repositories;
             ServerRepoList.ItemsSource = repositories;
             ServerRepoEmpty.Visibility = repositories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            SetStatus("已加载服务器仓库列表。", "Success");
+
+            var selected = selectedId is int id
+                ? repositories.FirstOrDefault(x => x.Id == id)
+                : null;
+            if (selected is not null)
+            {
+                ServerRepoList.SelectedItem = selected;
+            }
+            else
+            {
+                ServerRepoList.SelectedItem = null;
+                ClearServerRepoDetails();
+            }
+
+            return true;
         }
-        catch (ApiClientException ex) when (ex.Code == Shared.ApiErrorCodes.AuthTokenExpired)
+        catch (ApiClientException ex) when (IsSessionInvalid(ex))
         {
-            MessageBox.Show("登录已失效，请重新登录。", "会话过期", MessageBoxButton.OK, MessageBoxImage.Warning);
-            LogoutRequested?.Invoke(this, EventArgs.Empty);
+            HandleSessionExpired(ex);
+            return false;
         }
         catch (Exception ex)
         {
             SetStatus("加载仓库列表失败：" + ex.Message, "Danger");
+            return false;
         }
+    }
+
+    /// <summary>Token 过期或账号被停用时，工作区内的请求都应退出登录。</summary>
+    private static bool IsSessionInvalid(ApiClientException ex)
+    {
+        return ex.Code == Shared.ApiErrorCodes.AuthTokenExpired
+               || ex.Code == Shared.ApiErrorCodes.UserDisabled
+               || ex.Code == Shared.ApiErrorCodes.ClientVersionTooLow;
+    }
+
+    /// <summary>提示会话失效并请求退出登录，避免并发请求重复弹窗。</summary>
+    private void HandleSessionExpired(ApiClientException? cause = null)
+    {
+        if (_sessionExpiredHandled)
+        {
+            return;
+        }
+
+        _sessionExpiredHandled = true;
+        _tokenRefreshTimer.Stop();
+        if (cause?.Code == Shared.ApiErrorCodes.ClientVersionTooLow)
+        {
+            MessageBox.Show(
+                cause.Message + " 请打开 " + UpdateConstants.ReleasesPageUrl + " 下载最新客户端。",
+                "客户端版本过低",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        else
+        {
+            MessageBox.Show("登录已失效，请重新登录。", "会话过期", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        LogoutRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>定期续期会话 Token，避免长时间打开工作区后被 12 小时硬过期踢出。</summary>
+    private async void TokenRefresh_Tick(object? sender, EventArgs e)
+    {
+        try
+        {
+            var response = await _api.RefreshAsync();
+            _system = response.System;
+            ApplyServerInfo(response.System);
+            PersistSessionToken();
+        }
+        catch (ApiClientException ex) when (ex.StatusCode == 404)
+        {
+            // 旧版服务端没有续期接口，停止定时器，保持原有会话行为。
+            _tokenRefreshTimer.Stop();
+        }
+        catch (ApiClientException ex) when (IsSessionInvalid(ex))
+        {
+            HandleSessionExpired(ex);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("会话续期失败，稍后重试：" + ex.Message);
+            SetStatus("会话续期失败，稍后重试：" + ex.Message, "Warning");
+        }
+    }
+
+    /// <summary>把续期后的 Token 写回加密会话文件，供下次启动恢复。</summary>
+    private void PersistSessionToken()
+    {
+        if (string.IsNullOrWhiteSpace(_api.Token))
+        {
+            return;
+        }
+
+        _configService.SaveSession(new SessionData
+        {
+            ServerUrl = _api.ServerUrl,
+            UserName = _user.UserName,
+            Token = _api.Token,
+        });
+    }
+
+    /// <summary>首次连接服务器时让用户核对并确认 SSH 主机指纹。</summary>
+    private bool ApproveHostKey(HostKeyInfo info)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            return Dispatcher.Invoke(() => ApproveHostKey(info));
+        }
+
+        var fingerprints = string.Join(
+            Environment.NewLine,
+            info.Keys.Select(key => key.KeyType + "  " + key.Fingerprint));
+        return MessageBox.Show(
+                   $"首次连接到 {info.Host}:{info.Port}，请核对服务器主机指纹：{Environment.NewLine}{Environment.NewLine}"
+                   + fingerprints
+                   + $"{Environment.NewLine}{Environment.NewLine}"
+                   + "如与服务端管理员提供的指纹一致，请选择“是”信任并继续；否则选择“否”取消连接。",
+                   "确认服务器主机指纹",
+                   MessageBoxButton.YesNo,
+                   MessageBoxImage.Question) == MessageBoxResult.Yes;
+    }
+
+    /// <summary>重新读取服务端能力信息，更新“服务器”页与远端识别用的 SSH 参数。</summary>
+    private async Task<bool> RefreshServerInfoAsync()
+    {
+        try
+        {
+            var system = await _api.GetSystemInfoAsync();
+            _system = system;
+            ApplyServerInfo(system);
+            return true;
+        }
+        catch (ApiClientException ex) when (IsSessionInvalid(ex))
+        {
+            HandleSessionExpired(ex);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            SetStatus("读取服务器信息失败：" + ex.Message, "Danger");
+            return false;
+        }
+    }
+
+    /// <summary>把服务端能力信息写入界面与客户端使用的 SSH 参数。</summary>
+    private void ApplyServerInfo(SystemInfoDto system)
+    {
+        InfoServerUrl.Text = _api.ServerUrl;
+        InfoServerVersion.Text = system.ServerVersion;
+        InfoMinClient.Text = system.MinClientVersion;
+        InfoSsh.Text = (system.SshConfigured ? "就绪 " : "未就绪 ")
+                       + system.SshUser + " : " + system.SshPort;
+        InfoSsh.Foreground = (System.Windows.Media.Brush)FindResource(
+            system.SshConfigured ? "Success" : "Warning");
     }
 
     /// <summary>刷新本地仓库列表。</summary>
@@ -236,6 +411,7 @@ public partial class WorkspaceView : UserControl
         var githubIcon = TryFindResource("IconGitHub") as System.Windows.Media.Geometry;
         var serverIcon = TryFindResource("IconServer") as System.Windows.Media.Geometry;
         var cloudIcon = TryFindResource("IconCloud") as System.Windows.Media.Geometry;
+        RemoteRepairButton.Visibility = Visibility.Collapsed;
 
         if (_github is not null)
         {
@@ -296,10 +472,137 @@ public partial class WorkspaceView : UserControl
         RemoteHintText.Text = isServer
             ? "拉取与推送使用客户端托管的 SSH 密钥与 known_hosts。"
             : "外部远端沿用本机 Git 的凭据配置（ssh-agent 或凭据管理器）。";
+        RemoteRepairButton.Visibility = _currentPath is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>服务器地址/端口/账户变化后，把本地仓库的远端 URL 修到当前服务器。</summary>
+    private async void RepairRemote_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPath is null)
+        {
+            SetStatus("请先打开本地仓库。", "Warning");
+            return;
+        }
+
+        var path = _currentPath;
+        var remote = _serverRemote ?? _syncRemote;
+        if (remote is null)
+        {
+            SetStatus("该仓库没有可修复的远端。", "Warning");
+            return;
+        }
+
+        var remoteName = remote.Name;
+        var repoName = TryGetRepoName(remote.Url);
+        if (string.IsNullOrWhiteSpace(repoName))
+        {
+            repoName = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
+        }
+
+        var serverRepo = _serverRepos.FirstOrDefault(
+            x => string.Equals(x.Name, repoName, StringComparison.OrdinalIgnoreCase));
+        if (serverRepo is null)
+        {
+            MessageBox.Show(
+                "服务器仓库列表中没有找到同名仓库“" + repoName + "”。请先点击刷新，或确认该本地仓库对应的服务器仓库名。",
+                "修复服务器远端地址",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var newUrl = BuildCloneUrl(serverRepo);
+        if (string.Equals(remote.Url, newUrl, StringComparison.Ordinal))
+        {
+            SetStatus("远端地址已是当前服务器地址，无需修复。", "Info");
+            return;
+        }
+
+        if (_operationBusy)
+        {
+            SetStatus("已有操作正在进行，请等待完成。", "Warning");
+            return;
+        }
+
+        if (MessageBox.Show(
+                $"将把远端 {remoteName} 的地址：{Environment.NewLine}{remote.Url}{Environment.NewLine}"
+                + $"改为：{Environment.NewLine}{newUrl}{Environment.NewLine}{Environment.NewLine}是否继续？",
+                "修复服务器远端地址",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        if (!TryBeginOperation())
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                var existing = GitRemotes.GetAll(path)
+                    .FirstOrDefault(x => string.Equals(x.Name, remoteName, StringComparison.OrdinalIgnoreCase));
+                if (existing is null)
+                {
+                    GitLocal.AddRemote(path, remoteName, newUrl);
+                    if (GitLocal.HasCommits(path))
+                    {
+                        var branch = GitLocal.GetCurrentBranch(path);
+                        if (!string.IsNullOrWhiteSpace(branch))
+                        {
+                            GitLocal.SetUpstream(path, branch, remoteName);
+                        }
+                    }
+                }
+                else
+                {
+                    GitLocal.SetRemoteUrl(path, remoteName, newUrl);
+                }
+            });
+            _configService.Config.PreferredRemoteName = remoteName;
+            _configService.Save();
+            RefreshRemoteState();
+            await RefreshRepositoryAsync();
+            SetStatus("已修复服务器远端 " + remoteName + " → " + newUrl, "Success");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "修复服务器远端地址失败", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            EndOperation();
+        }
+    }
+
+    /// <summary>从远端 URL 末尾取出仓库名（去掉 .git）。</summary>
+    private static string? TryGetRepoName(string url)
+    {
+        if (!GitRemotes.TryParseUrl(url, out _, out var remotePath))
+        {
+            return null;
+        }
+
+        var name = Path.GetFileName(remotePath.TrimEnd('/'));
+        if (name.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+        {
+            name = name[..^4];
+        }
+
+        return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
     /// <summary>克隆选中仓库。</summary>
     private async void Clone_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(CloneCoreAsync);
+    }
+
+    /// <summary>克隆选中仓库。</summary>
+    private async Task CloneCoreAsync()
     {
         if (ServerRepoList.SelectedItem is not RepositoryDto repo)
         {
@@ -373,6 +676,7 @@ public partial class WorkspaceView : UserControl
     /// <summary>加载选中仓库的克隆地址、成员与保护分支。</summary>
     private async Task LoadRepoDetailsAsync(RepositoryDto repo)
     {
+        var requestId = ++_repoDetailsRequestId;
         try
         {
             var cloneUrl = BuildCloneUrl(repo);
@@ -398,15 +702,44 @@ public partial class WorkspaceView : UserControl
         try
         {
             var members = await _api.GetMembersAsync(repo.Id);
+            if (requestId != _repoDetailsRequestId)
+            {
+                return;
+            }
+
             MemberList.ItemsSource = members;
             var protection = await _api.GetProtectionAsync(repo.Id);
+            if (requestId != _repoDetailsRequestId)
+            {
+                return;
+            }
+
             ProtectionList.ItemsSource = protection;
             RepoAccessHint.Text = $"成员 {members.Count} 人 · 保护分支 {protection.Count} 个";
         }
+        catch (ApiClientException ex) when (IsSessionInvalid(ex))
+        {
+            HandleSessionExpired(ex);
+        }
         catch (Exception ex)
         {
-            RepoAccessHint.Text = "读取成员或保护分支失败：" + ex.Message;
+            if (requestId == _repoDetailsRequestId)
+            {
+                RepoAccessHint.Text = "读取成员或保护分支失败：" + ex.Message;
+            }
         }
+    }
+
+    /// <summary>清空服务器仓库详情、成员与保护分支，供仓库被删除或取消选择后使用。</summary>
+    private void ClearServerRepoDetails()
+    {
+        _repoDetailsRequestId++;
+        SelectedRepoHint.Text = "在左侧选择仓库后，这里显示克隆地址与最近提交。";
+        RepoCloneUrlText.Text = string.Empty;
+        RepoCloneUrlText.Visibility = Visibility.Collapsed;
+        RepoAccessHint.Text = "选中服务器仓库后显示成员；成员列表与保护分支需要管理员权限。";
+        MemberList.ItemsSource = null;
+        ProtectionList.ItemsSource = null;
     }
 
     /// <summary>加载最近审计（管理员）。</summary>
@@ -421,6 +754,10 @@ public partial class WorkspaceView : UserControl
                     (entry.UserName ?? "-") + " · " + (entry.RepositoryName ?? "-")
                     + " · " + FormatWhen(entry.OccurredAt)))
                 .ToList();
+        }
+        catch (ApiClientException ex) when (IsSessionInvalid(ex))
+        {
+            HandleSessionExpired(ex);
         }
         catch (Exception ex)
         {
@@ -464,6 +801,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>打开已有本地仓库目录。</summary>
     private async void OpenExisting_Click(object sender, RoutedEventArgs e)
     {
+        await RunOperationAsync(OpenExistingCoreAsync);
+    }
+
+    /// <summary>打开已有本地仓库目录。</summary>
+    private async Task OpenExistingCoreAsync()
+    {
         var dialog = new OpenFolderDialog
         {
             Title = "选择本地 Git 仓库目录",
@@ -486,6 +829,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>双击本地仓库打开。</summary>
     private async void LocalRepoList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        await RunOperationAsync(OpenSelectedLocalRepositoryAsync);
+    }
+
+    /// <summary>打开列表中选中的本地仓库。</summary>
+    private async Task OpenSelectedLocalRepositoryAsync()
+    {
         if (LocalRepoList.SelectedItem is LocalRepoItem item)
         {
             await OpenRepositoryAsync(item.Path);
@@ -495,6 +844,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>从本地列表移除选中路径（不删除磁盘文件）。</summary>
     private void RemoveLocal_Click(object sender, RoutedEventArgs e)
     {
+        if (_operationBusy)
+        {
+            SetStatus("已有操作正在进行，请等待完成。", "Warning");
+            return;
+        }
+
         if (LocalRepoList.SelectedItem is not LocalRepoItem item)
         {
             return;
@@ -548,26 +903,34 @@ public partial class WorkspaceView : UserControl
     }
 
     /// <summary>刷新工作区、历史、分支与冲突状态。</summary>
-    private async Task RefreshRepositoryAsync(bool fetchRemote = false)
+    private async Task<bool> RefreshRepositoryAsync(bool fetchRemote = false)
     {
         var path = _currentPath;
         if (path is null)
         {
             SetStatus("尚未选择本地仓库。", "Info");
-            return;
+            return false;
         }
 
+        var requestId = ++_repositoryRefreshId;
         RefreshRemoteState();
+        string? fetchError = null;
         if (fetchRemote && _gitCli.IsAvailable && _syncRemote is not null)
         {
             try
             {
                 await _gitCli.FetchAsync(path, _syncRemote.Name, IsServerRemote(_syncRemote));
             }
-            catch
+            catch (Exception ex)
             {
-                // 拉取统计是增强信息，抓取失败不阻塞工作区刷新。
+                // 抓取失败不阻塞本地状态刷新，但不能把未同步的陈旧统计报成“刷新成功”。
+                fetchError = ex.Message;
             }
+        }
+
+        if (!IsCurrentRepository(path, requestId))
+        {
+            return false;
         }
 
         try
@@ -576,6 +939,12 @@ public partial class WorkspaceView : UserControl
             var history = await Task.Run(() => GitLocal.GetHistory(path));
             var branches = await Task.Run(() => GitLocal.GetBranches(path));
             var conflicts = await Task.Run(() => GitLocal.GetConflicts(path));
+
+            // 读取期间可能已经切换到别的仓库或又发起了一次刷新，旧结果不能覆盖新界面。
+            if (!IsCurrentRepository(path, requestId))
+            {
+                return false;
+            }
 
             _changes = changes.ToList();
             RenderChanges();
@@ -615,10 +984,66 @@ public partial class WorkspaceView : UserControl
             }
 
             SyncText.Text = "已刷新 " + DateTime.Now.ToString("HH:mm:ss");
+            if (fetchError is not null)
+            {
+                SetStatus("远程抓取失败，当前仅显示本地状态：" + fetchError, "Warning");
+                return false;
+            }
+
+            return true;
         }
         catch (Exception ex)
         {
-            SetStatus("刷新失败：" + ex.Message, "Danger");
+            if (IsCurrentRepository(path, requestId))
+            {
+                SetStatus("刷新失败：" + ex.Message, "Danger");
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>异步刷新返回时确认目标仓库和刷新批次都未过期。</summary>
+    private bool IsCurrentRepository(string path, int requestId)
+    {
+        return requestId == _repositoryRefreshId
+               && string.Equals(_currentPath, path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>取得工作区互斥权；已有操作进行中时拒绝并发操作。</summary>
+    private bool TryBeginOperation()
+    {
+        if (_operationBusy)
+        {
+            SetStatus("已有操作正在进行，请等待完成。", "Warning");
+            return false;
+        }
+
+        _operationBusy = true;
+        return true;
+    }
+
+    /// <summary>释放工作区互斥权。</summary>
+    private void EndOperation()
+    {
+        _operationBusy = false;
+    }
+
+    /// <summary>以互斥方式执行一个工作区操作；已有操作进行中时直接提示并返回。</summary>
+    private async Task RunOperationAsync(Func<Task> action)
+    {
+        if (!TryBeginOperation())
+        {
+            return;
+        }
+
+        try
+        {
+            await action();
+        }
+        finally
+        {
+            EndOperation();
         }
     }
 
@@ -647,12 +1072,50 @@ public partial class WorkspaceView : UserControl
     /// <summary>手动刷新。</summary>
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
-        await RefreshRepositoryAsync(fetchRemote: true);
-        SetStatus("已刷新仓库状态。", "Success");
+        await RunOperationAsync(RefreshCoreAsync);
+    }
+
+    /// <summary>手动刷新：服务端信息、仓库列表、审计与本地仓库。</summary>
+    private async Task RefreshCoreAsync()
+    {
+        // 服务端仓库可能被其他管理员增删，刷新必须同时重拉服务器仓库列表，
+        // 不能只刷新本地工作区。
+        var infoOk = await RefreshServerInfoAsync();
+        if (_sessionExpiredHandled)
+        {
+            return;
+        }
+
+        var serverOk = await LoadServerRepositoriesAsync();
+        if (_sessionExpiredHandled)
+        {
+            return;
+        }
+
+        if (_isAdmin)
+        {
+            await LoadAuditAsync();
+            if (_sessionExpiredHandled)
+            {
+                return;
+            }
+        }
+
+        var localOk = _currentPath is null || await RefreshRepositoryAsync(fetchRemote: true);
+        if (infoOk && serverOk && localOk)
+        {
+            SetStatus("已刷新仓库状态与服务器仓库列表。", "Success");
+        }
     }
 
     /// <summary>全部暂存。</summary>
     private async void StageAll_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(StageAllCoreAsync);
+    }
+
+    /// <summary>全部暂存。</summary>
+    private async Task StageAllCoreAsync()
     {
         if (_currentPath is null)
         {
@@ -681,6 +1144,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>取消全部暂存。</summary>
     private async void UnstageAll_Click(object sender, RoutedEventArgs e)
     {
+        await RunOperationAsync(UnstageAllCoreAsync);
+    }
+
+    /// <summary>取消全部暂存。</summary>
+    private async Task UnstageAllCoreAsync()
+    {
         if (_currentPath is null)
         {
             return;
@@ -707,6 +1176,12 @@ public partial class WorkspaceView : UserControl
 
     /// <summary>双击变更行：未暂存则暂存，已暂存则取消暂存。</summary>
     private async void ChangeList_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        await RunOperationAsync(ChangeSelectedFileAsync);
+    }
+
+    /// <summary>切换选中变更文件的暂存状态。</summary>
+    private async Task ChangeSelectedFileAsync()
     {
         if (_currentPath is null || ChangeList.SelectedItem is not ChangeRow row)
         {
@@ -738,6 +1213,12 @@ public partial class WorkspaceView : UserControl
 
     /// <summary>提交暂存内容。</summary>
     private async void Commit_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(CommitCoreAsync);
+    }
+
+    /// <summary>提交暂存内容。</summary>
+    private async Task CommitCoreAsync()
     {
         if (_currentPath is null)
         {
@@ -782,6 +1263,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>拉取远程提交。</summary>
     private async void Pull_Click(object sender, RoutedEventArgs e)
     {
+        await RunOperationAsync(PullCoreAsync);
+    }
+
+    /// <summary>拉取远程提交。</summary>
+    private async Task PullCoreAsync()
+    {
         if (_currentPath is null)
         {
             SetStatus("请先打开本地仓库。", "Warning");
@@ -791,6 +1278,19 @@ public partial class WorkspaceView : UserControl
         var path = _currentPath;
         try
         {
+            var remote = _syncRemote;
+            if (remote is null)
+            {
+                SetStatus("该仓库没有配置远端，无法拉取。", "Warning");
+                return;
+            }
+
+            if (!_gitCli.IsAvailable)
+            {
+                SetStatus("未找到 git.exe，无法拉取。请重新安装客户端（内置 MinGit）或在设置中指定路径。", "Danger");
+                return;
+            }
+
             if (GitLocal.IsDirty(path))
             {
                 if (MessageBox.Show(
@@ -808,12 +1308,6 @@ public partial class WorkspaceView : UserControl
             _wasCleanBeforePull = true;
             _prePullHeadSha = await Task.Run(() => GitLocal.GetHeadSha(path));
             var branch = await Task.Run(() => GitLocal.GetCurrentBranch(path));
-            var remote = _syncRemote;
-            if (remote is null)
-            {
-                SetStatus("该仓库没有配置远端，无法拉取。", "Warning");
-                return;
-            }
 
             SetStatus("正在从 " + remote.Name + " 拉取...", "Info");
             OperationText.Text = "拉取：" + branch + " ← " + remote.Name;
@@ -853,6 +1347,12 @@ public partial class WorkspaceView : UserControl
 
     /// <summary>推送当前分支。</summary>
     private async void Push_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(PushCoreAsync);
+    }
+
+    /// <summary>推送当前分支。</summary>
+    private async Task PushCoreAsync()
     {
         if (_currentPath is null)
         {
@@ -922,6 +1422,12 @@ public partial class WorkspaceView : UserControl
     /// </summary>
     private async void Publish_Click(object sender, RoutedEventArgs e)
     {
+        await RunOperationAsync(PublishCoreAsync);
+    }
+
+    /// <summary>发布本地仓库到服务器。</summary>
+    private async Task PublishCoreAsync()
+    {
         if (_currentPath is null)
         {
             SetStatus("请先打开本地仓库。", "Warning");
@@ -955,7 +1461,7 @@ public partial class WorkspaceView : UserControl
         if (!_gitCli.IsAvailable)
         {
             MessageBox.Show(
-                "未找到 git.exe。请安装 Git for Windows，或在设置中指定 git.exe 路径。",
+                "未找到 git.exe。请重新安装客户端（安装包内置 MinGit），或在设置中指定 git.exe 路径。",
                 "无法发布",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -1004,6 +1510,12 @@ public partial class WorkspaceView : UserControl
         }
         catch (ApiClientException ex)
         {
+            if (IsSessionInvalid(ex))
+            {
+                HandleSessionExpired(ex);
+                return;
+            }
+
             SetStatus("创建服务器仓库失败：" + ex.Message, "Danger");
             MessageBox.Show(ex.Message, "发布失败", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
@@ -1095,6 +1607,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>切换或新建分支。</summary>
     private async void Branch_Click(object sender, RoutedEventArgs e)
     {
+        await RunOperationAsync(BranchCoreAsync);
+    }
+
+    /// <summary>切换或新建分支。</summary>
+    private async Task BranchCoreAsync()
+    {
         if (_currentPath is null)
         {
             SetStatus("请先打开本地仓库。", "Warning");
@@ -1156,6 +1674,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>执行分支切换并刷新。</summary>
     private async Task SwitchBranchAsync(string name)
     {
+        await RunOperationAsync(() => SwitchBranchCoreAsync(name));
+    }
+
+    /// <summary>执行分支切换并刷新。</summary>
+    private async Task SwitchBranchCoreAsync(string name)
+    {
         var path = _currentPath;
         if (path is null)
         {
@@ -1177,6 +1701,12 @@ public partial class WorkspaceView : UserControl
     /// <summary>客户端设置。</summary>
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
+        await RunOperationAsync(SettingsCoreAsync);
+    }
+
+    /// <summary>客户端设置。</summary>
+    private async Task SettingsCoreAsync()
+    {
         var dialog = new StudioSettingsWindow(_configService.Config)
         {
             Owner = Window.GetWindow(this),
@@ -1194,7 +1724,11 @@ public partial class WorkspaceView : UserControl
         config.SshPrivateKeyPath = result.SshPrivateKeyPath;
         config.SshPublicKeyPath = result.SshPublicKeyPath;
         _configService.Save();
-        _gitCli = new GitCli(config.GitPath, config.SshPrivateKeyPath, _configService.KnownHostsPath);
+        _gitCli = new GitCli(
+            config.GitPath,
+            config.SshPrivateKeyPath,
+            _configService.KnownHostsPath,
+            ApproveHostKey);
 
         try
         {
@@ -1204,6 +1738,10 @@ public partial class WorkspaceView : UserControl
                 config.SshPublicKeyPath,
                 Environment.MachineName);
             SetStatus("设置已保存，SSH 公钥已同步。", "Success");
+        }
+        catch (ApiClientException ex) when (IsSessionInvalid(ex))
+        {
+            HandleSessionExpired(ex);
         }
         catch (Exception ex)
         {
@@ -1375,6 +1913,12 @@ public partial class WorkspaceView : UserControl
 
     /// <summary>中止合并：仅当拉取前工作区干净时可用。</summary>
     private async void AbortMerge_Click(object sender, RoutedEventArgs e)
+    {
+        await RunOperationAsync(AbortMergeCoreAsync);
+    }
+
+    /// <summary>中止合并：仅当拉取前工作区干净时可用。</summary>
+    private async Task AbortMergeCoreAsync()
     {
         if (_currentPath is null || _prePullHeadSha is null)
         {

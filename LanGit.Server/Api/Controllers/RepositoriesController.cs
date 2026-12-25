@@ -28,7 +28,11 @@ public sealed class RepositoriesController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<RepositoryDto>>> List(CancellationToken cancellationToken)
     {
         var user = await _current.GetRequiredAsync(cancellationToken).ConfigureAwait(false);
-        return Ok(await _repos.ListVisibleAsync(user, cancellationToken).ConfigureAwait(false));
+        return Ok(await _repos.ListVisibleAsync(
+                user,
+                cancellationToken,
+                includeDeleting: false)
+            .ConfigureAwait(false));
     }
 
     /// <summary>仓库详情与克隆信息。</summary>

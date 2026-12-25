@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Interop;
 using LanGit.Shared;
 using LanGit.Shared.Diagnostics;
+using LanGit.Shared.Updates;
 using LanGit.Studio.Services;
 using LanGit.Studio.Views;
 
@@ -33,8 +34,44 @@ public partial class MainWindow : Window
             {
                 var user = await api.GetMeAsync();
                 var system = await api.GetSystemInfoAsync();
+                if (SemanticVersion.TryParse(system.MinClientVersion, out var minimum)
+                    && AppVersion.Parsed < minimum)
+                {
+                    api.Dispose();
+                    App.ConfigService.ClearSession();
+                    ShowLogin($"当前客户端版本 {AppVersion.Current} 低于服务器要求的 {system.MinClientVersion}，"
+                              + $"请打开 {UpdateConstants.ReleasesPageUrl} 下载最新客户端。");
+                    return;
+                }
+
+                // 自动恢复时顺手续期，避免 12 小时硬过期；旧版服务端没有 refresh 接口时忽略。
+                try
+                {
+                    var refreshed = await api.RefreshAsync();
+                    user = refreshed.User;
+                    system = refreshed.System;
+                    App.ConfigService.SaveSession(new SessionData
+                    {
+                        ServerUrl = api.ServerUrl,
+                        UserName = user.UserName,
+                        Token = api.Token ?? string.Empty,
+                    });
+                }
+                catch (ApiClientException ex) when (ex.StatusCode == 404)
+                {
+                    AppLog.Debug("服务端未提供会话续期接口，沿用当前会话。");
+                }
+
                 await TryEnsureKeyAsync(api);
                 ShowWorkspace(new LoginContext(api, user, system));
+                return;
+            }
+            catch (ApiClientException ex) when (ex.Code == ApiErrorCodes.ClientVersionTooLow)
+            {
+                AppLog.Warn("客户端版本过低：" + ex.Message);
+                api.Dispose();
+                App.ConfigService.ClearSession();
+                ShowLogin(ex.Message + " 请打开 " + UpdateConstants.ReleasesPageUrl + " 下载最新客户端。");
                 return;
             }
             catch (ApiClientException ex) when (ex.StatusCode is 401 or 403)

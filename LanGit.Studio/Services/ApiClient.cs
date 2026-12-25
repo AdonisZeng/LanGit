@@ -5,6 +5,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using LanGit.Shared;
 using LanGit.Shared.Diagnostics;
+using LanGit.Shared.Updates;
 
 namespace LanGit.Studio.Services;
 
@@ -42,6 +43,7 @@ public sealed class ApiClient : IDisposable
             BaseAddress = new Uri(ServerUrl + "/"),
             Timeout = TimeSpan.FromSeconds(30),
         };
+        _http.DefaultRequestHeaders.Add("X-LanGit-Client-Version", AppVersion.Current);
     }
 
     /// <summary>规范化后的服务器地址。</summary>
@@ -98,6 +100,17 @@ public sealed class ApiClient : IDisposable
         return SendAsync<UserDto>(
             new HttpRequestMessage(HttpMethod.Get, "api/auth/me"),
             cancellationToken);
+    }
+
+    /// <summary>用当前有效 Token 续期，服务端返回新的会话 Token。</summary>
+    public async Task<LoginResponse> RefreshAsync(CancellationToken cancellationToken = default)
+    {
+        var response = await SendAsync<LoginResponse>(
+                new HttpRequestMessage(HttpMethod.Post, "api/auth/refresh"),
+                cancellationToken)
+            .ConfigureAwait(false);
+        Token = response.Token;
+        return response;
     }
 
     /// <summary>修改密码，返回新 Token。</summary>

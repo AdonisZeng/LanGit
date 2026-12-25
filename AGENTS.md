@@ -11,11 +11,11 @@ https://github.com/AdonisZeng/LanGit.git
 - 对外发布**两个独立安装程序**，分别对应两个组件：
   - `LanGit-Server-Setup-<版本>.exe`：只含服务器端；
   - `LanGit-Client-Setup-<版本>.exe`：只含客户端。
-- 拆包原因：程序内更新只下载自己那一半，不再每次升级都下载完整的客户端+服务端（整包约 126 MB，拆后服务器端约 84 MB、客户端约 44 MB）。
+- 拆包原因：程序内更新只下载自己那一半，不再每次升级都下载完整的客户端+服务端（整包约 126 MB，拆后服务器端约 84 MB；客户端还包含内置 MinGit，体积随版本略有增加）。
 - 两个包由同一份 `installer/LanGit.iss` 以 `/DMyTarget=server|client` 条件编译产出，装到同一目录、共用同一个 AppId：可以先装一个再追加另一个，卸载信息只有一份。
 - 安装程序不再有“完整安装 / 仅服务器端 / 仅客户端 / 自定义”组件选择页；装哪个组件就运行哪个包。
 - 服务器端组件 = `LanGit.Server.exe` + `LanGit.Agent.exe`，两者必须位于同一目录，禁止拆开发布。
-- 客户端组件 = `LanGit.Studio.exe`，自包含单文件，目标机不需要 .NET、Git、OpenSSH Client。
+- 客户端组件 = `LanGit.Studio.exe` + 内置 MinGit（`mingit\cmd\git.exe`、`mingit\usr\bin\ssh.exe`），自包含，目标机不需要 .NET、Git、OpenSSH Client。
 - `LanGit.Core`、`LanGit.Shared` 是库，不单独发布。
 - 两个包都设为 `PrivilegesRequired=admin`，装客户端也会弹 UAC（与拆分前行为一致，避免同 AppId 下权限混用）。
 - 安装器只部署程序与快捷方式；`lanssh` 账户、ACL、`sshd`、防火墙、管理员账号由 Server 首次配置向导完成。
@@ -149,7 +149,7 @@ GitHub → Releases → Draft a new release：
 
 - Tag 选择 `v0.1.0`，标题 `LanGit v0.1.0`。
 - 上传两个安装包与校验文件：`dist\installer\LanGit-Server-Setup-0.1.0.exe`、`dist\installer\LanGit-Client-Setup-0.1.0.exe`、`dist\installer\SHA256SUMS.txt`。
-- 说明必须写清：服务器端装 `LanGit-Server-Setup-*`、客户端装 `LanGit-Client-Setup-*`；服务器端需 Git for Windows 2.35.2+ 与 OpenSSH Server；客户端零依赖；是否已签名；升级前备份数据库。
+- 说明必须写清：服务器端装 `LanGit-Server-Setup-*`、客户端装 `LanGit-Client-Setup-*`；服务器端需 Git for Windows 2.35.2+ 与 OpenSSH Server；客户端零依赖（安装包内置 MinGit）；是否已签名；升级前备份数据库。
 - 稳定版设为 latest；预发布勾选 pre-release。
 
 或使用 GitHub CLI：

@@ -90,6 +90,16 @@ public partial class LoginView : UserControl
                 response = dialog.Response;
             }
 
+            if (GitCli.ResolveGit(_configService.Config.GitPath) is null)
+            {
+                MessageBox.Show(
+                    "未找到 git.exe（客户端安装包应内置 MinGit）。"
+                    + "\n克隆、拉取与推送会失败，请重新安装客户端或在“设置”中指定 git.exe 路径。",
+                    "缺少 Git 运行环境",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+
             try
             {
                 var config = _configService.Config;

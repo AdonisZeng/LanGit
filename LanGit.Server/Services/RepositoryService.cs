@@ -40,12 +40,20 @@ public sealed partial class RepositoryService
     /// <summary>列出当前用户可见的仓库；Admin 可见全部。</summary>
     public async Task<IReadOnlyList<RepositoryDto>> ListVisibleAsync(
         User user,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeDeleting = true)
     {
         if (PermissionRules.IsAdmin(user.Role))
         {
-            var all = await _db.Repositories
+            var query = _db.Repositories
                 .AsNoTracking()
+                .AsQueryable();
+            if (!includeDeleting)
+            {
+                query = query.Where(x => x.State != nameof(RepositoryState.Deleting));
+            }
+
+            var all = await query
                 .OrderBy(x => x.Name)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -57,6 +65,7 @@ public sealed partial class RepositoryService
                 join member in _db.RepoMembers.AsNoTracking()
                     on repo.Id equals member.RepositoryId
                 where member.UserId == user.Id
+                      && (includeDeleting || repo.State != nameof(RepositoryState.Deleting))
                 orderby repo.Name
                 select new { Repo = repo, member.Access })
             .ToListAsync(cancellationToken)
@@ -249,7 +258,11 @@ public sealed partial class RepositoryService
     /// 删除仓库：置 Deleting → 等待独占锁 → 移入回收站 → 删除数据库记录。
     /// 锁等待超时保持 Deleting 并返回 repo.deleting。
     /// </summary>
-    public async Task DeleteAsync(User actor, int repositoryId, CancellationToken cancellationToken = default)
+    public async Task DeleteAsync(
+        User actor,
+        int repositoryId,
+        CancellationToken cancellationToken = default,
+        TimeSpan? lockTimeout = null)
     {
         var repository = await _db.Repositories
             .FirstOrDefaultAsync(x => x.Id == repositoryId, cancellationToken)
@@ -259,17 +272,19 @@ public sealed partial class RepositoryService
             throw ApiException.NotFound(ApiErrorCodes.RepoNotFound, "仓库不存在。");
         }
 
-        if (string.Equals(repository.State, nameof(RepositoryState.Deleting), StringComparison.Ordinal))
+        var wasDeleting = string.Equals(
+            repository.State,
+            nameof(RepositoryState.Deleting),
+            StringComparison.Ordinal);
+        if (!wasDeleting)
         {
-            throw ApiException.Conflict(ApiErrorCodes.RepoDeleting, "仓库正在删除。");
+            repository.State = nameof(RepositoryState.Deleting);
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        repository.State = nameof(RepositoryState.Deleting);
-        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         await using var exclusive = await AcquireExclusiveLockAsync(
                 repository.Id,
-                TimeSpan.FromSeconds(60),
+                lockTimeout ?? TimeSpan.FromSeconds(60),
                 cancellationToken)
             .ConfigureAwait(false);
         if (exclusive is null)
@@ -277,6 +292,14 @@ public sealed partial class RepositoryService
             throw ApiException.Conflict(
                 ApiErrorCodes.RepoDeleting,
                 "仍有进行中的 Git 会话，仓库将在稍后删除。");
+        }
+
+        // 另一个并发的删除请求可能已经完成并删掉数据库行，避免重复搬运/重复审计。
+        if (!await _db.Repositories
+                .AnyAsync(x => x.Id == repositoryId, cancellationToken)
+                .ConfigureAwait(false))
+        {
+            return;
         }
 
         Directory.CreateDirectory(_paths.TrashDir);
@@ -298,8 +321,12 @@ public sealed partial class RepositoryService
         }
         catch (Exception ex)
         {
-            repository.State = nameof(RepositoryState.Active);
-            await _db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
+            if (!wasDeleting)
+            {
+                repository.State = nameof(RepositoryState.Active);
+                await _db.SaveChangesAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
             throw new ApiException(
                 500,
                 ApiErrorCodes.InternalError,
@@ -314,14 +341,22 @@ public sealed partial class RepositoryService
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         TryDeleteDirectory(_hooks.GetHookDirectory(repositoryId));
 
-        await _audit.WriteAsync(
-                AuditAction.RepoDelete,
-                AuditResult.Success,
-                actor,
-                repository,
-                reason: "删除仓库 " + repository.Name,
-                cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await _audit.WriteAsync(
+                    AuditAction.RepoDelete,
+                    AuditResult.Success,
+                    actor,
+                    repository,
+                    reason: "删除仓库 " + repository.Name,
+                    cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // 仓库已经搬走且数据库行已删除，审计失败不能再把删除报成失败。
+            _settings.Logger.Warn($"仓库 {repository.Name} 已删除，但写审计失败：{ex.Message}");
+        }
     }
 
     /// <summary>
@@ -653,6 +688,16 @@ public sealed partial class RepositoryService
     public Task<List<int>> GetAllIdsAsync(CancellationToken cancellationToken = default)
     {
         return _db.Repositories.AsNoTracking().Select(x => x.Id).ToListAsync(cancellationToken);
+    }
+
+    /// <summary>返回停留在 Deleting 状态的仓库主键，供后台任务继续清理。</summary>
+    public Task<List<int>> GetPendingDeletionIdsAsync(CancellationToken cancellationToken = default)
+    {
+        return _db.Repositories
+            .AsNoTracking()
+            .Where(x => x.State == nameof(RepositoryState.Deleting))
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>构造客户端看到的仓库 DTO。</summary>

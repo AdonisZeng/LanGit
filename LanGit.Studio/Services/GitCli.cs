@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using LanGit.Shared.Diagnostics;
@@ -19,6 +21,12 @@ public sealed class GitOperationException : Exception
     }
 }
 
+/// <summary>服务器主机密钥及 SHA256 指纹。</summary>
+public sealed record HostKeyEntry(string KeyType, string Fingerprint, string KeyLine);
+
+/// <summary>首次连接时需要用户确认的主机指纹信息。</summary>
+public sealed record HostKeyInfo(string Host, int Port, IReadOnlyList<HostKeyEntry> Keys);
+
 /// <summary>
 /// 基于 git.exe 的网络操作封装（clone / fetch / pull / push）。
 /// 访问本局域网服务端时，客户端托管生成 RSA 密钥，通过 GIT_SSH_COMMAND 指定私钥与 known_hosts；
@@ -30,14 +38,21 @@ public sealed partial class GitCli
     private readonly string? _sshPath;
     private readonly string _privateKeyPath;
     private readonly string _knownHostsPath;
+    private readonly Func<HostKeyInfo, bool>? _hostKeyApprover;
+    private readonly SemaphoreSlim _hostKeyGate = new(1, 1);
 
     /// <summary>创建 Git 命令行封装。</summary>
-    public GitCli(string? configuredGitPath, string privateKeyPath, string knownHostsPath)
+    public GitCli(
+        string? configuredGitPath,
+        string privateKeyPath,
+        string knownHostsPath,
+        Func<HostKeyInfo, bool>? hostKeyApprover = null)
     {
         _gitPath = ResolveGit(configuredGitPath);
         _sshPath = ResolveSsh(_gitPath);
         _privateKeyPath = privateKeyPath;
         _knownHostsPath = knownHostsPath;
+        _hostKeyApprover = hostKeyApprover;
     }
 
     /// <summary>是否找到了 git.exe。</summary>
@@ -49,6 +64,20 @@ public sealed partial class GitCli
         if (!string.IsNullOrWhiteSpace(configuredPath) && File.Exists(configuredPath))
         {
             return Path.GetFullPath(configuredPath);
+        }
+
+        // 客户端安装包自带 MinGit，优先使用内置 git.exe，保证目标机无需预装 Git。
+        foreach (var relative in new[]
+                 {
+                     Path.Combine("mingit", "cmd", "git.exe"),
+                     Path.Combine("mingit", "ucrt64", "bin", "git.exe"),
+                 })
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, relative);
+            if (File.Exists(bundled))
+            {
+                return Path.GetFullPath(bundled);
+            }
         }
 
         var pathValue = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
@@ -141,6 +170,7 @@ public sealed partial class GitCli
             throw new GitOperationException("目标目录已存在且不为空。");
         }
 
+        await EnsureHostTrustedAsync(url, cancellationToken).ConfigureAwait(false);
         await RunAsync(
                 new[] { "clone", "--progress", "--", url, targetPath },
                 workingDirectory: null,
@@ -156,7 +186,7 @@ public sealed partial class GitCli
     /// 强行按同名分支拉取会报“找不到远端引用”。只有在分支没有上游时才退回显式
     /// remote/branch —— 那正是刚发布上来、还没设置上游的场景。
     /// </summary>
-    public Task PullAsync(
+    public async Task PullAsync(
         string repositoryPath,
         string branch,
         string remoteName,
@@ -164,15 +194,18 @@ public sealed partial class GitCli
         IProgress<GitProgress>? progress,
         CancellationToken cancellationToken = default)
     {
+        await EnsureRemoteHostTrustedAsync(repositoryPath, remoteName, useLanGitIdentity, cancellationToken)
+            .ConfigureAwait(false);
         var arguments = HasUpstream(repositoryPath)
             ? new[] { "pull", "--no-rebase", "--progress" }
             : new[] { "pull", "--no-rebase", "--progress", remoteName, branch };
-        return RunAsync(
-            arguments,
-            repositoryPath,
-            useLanGitIdentity,
-            progress,
-            cancellationToken);
+        await RunAsync(
+                arguments,
+                repositoryPath,
+                useLanGitIdentity,
+                progress,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -192,7 +225,7 @@ public sealed partial class GitCli
     }
 
     /// <summary>推送当前分支并设置上游。</summary>
-    public Task PushAsync(
+    public async Task PushAsync(
         string repositoryPath,
         string branch,
         string remoteName,
@@ -200,43 +233,389 @@ public sealed partial class GitCli
         IProgress<GitProgress>? progress,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(
-            new[] { "push", "--progress", "-u", remoteName, branch },
-            repositoryPath,
-            useLanGitIdentity,
-            progress,
-            cancellationToken);
+        await EnsureRemoteHostTrustedAsync(repositoryPath, remoteName, useLanGitIdentity, cancellationToken)
+            .ConfigureAwait(false);
+        await RunAsync(
+                new[] { "push", "--progress", "-u", remoteName, branch },
+                repositoryPath,
+                useLanGitIdentity,
+                progress,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>推送全部本地分支（不含标签），用于把已有仓库整体发布到服务器。</summary>
-    public Task PushAllBranchesAsync(
+    public async Task PushAllBranchesAsync(
         string repositoryPath,
         string remoteName,
         bool useLanGitIdentity,
         IProgress<GitProgress>? progress,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(
-            new[] { "push", "--progress", "--all", remoteName },
-            repositoryPath,
-            useLanGitIdentity,
-            progress,
-            cancellationToken);
+        await EnsureRemoteHostTrustedAsync(repositoryPath, remoteName, useLanGitIdentity, cancellationToken)
+            .ConfigureAwait(false);
+        await RunAsync(
+                new[] { "push", "--progress", "--all", remoteName },
+                repositoryPath,
+                useLanGitIdentity,
+                progress,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>静默抓取远程引用，用于刷新领先/落后统计。</summary>
-    public Task FetchAsync(
+    public async Task FetchAsync(
         string repositoryPath,
         string remoteName,
         bool useLanGitIdentity,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(
-            new[] { "fetch", "--prune", "--quiet", remoteName },
-            repositoryPath,
-            useLanGitIdentity,
-            progress: null,
-            cancellationToken);
+        await EnsureRemoteHostTrustedAsync(repositoryPath, remoteName, useLanGitIdentity, cancellationToken)
+            .ConfigureAwait(false);
+        await RunAsync(
+                new[] { "fetch", "--prune", "--quiet", remoteName },
+                repositoryPath,
+                useLanGitIdentity,
+                progress: null,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>从本地远端配置取 URL，并在使用局域网身份时校验主机指纹。</summary>
+    private async Task EnsureRemoteHostTrustedAsync(
+        string repositoryPath,
+        string remoteName,
+        bool useLanGitIdentity,
+        CancellationToken cancellationToken)
+    {
+        if (!useLanGitIdentity)
+        {
+            return;
+        }
+
+        var url = GitLocal.GetRemoteUrl(repositoryPath, remoteName);
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            await EnsureHostTrustedAsync(url, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 首次连接某个 SSH 主机时，先用临时 known_hosts 获取主机密钥，
+    /// 让用户核对 SHA256 指纹并确认后再写入正式 known_hosts。
+    /// 已有记录或指纹不匹配时不做跳过，直接交给 ssh 按严格模式校验。
+    /// </summary>
+    private async Task EnsureHostTrustedAsync(string url, CancellationToken cancellationToken)
+    {
+        if (!TryParseSshTarget(url, out var host, out var port, out var user))
+        {
+            return;
+        }
+
+        if (HasKnownHost(host, port))
+        {
+            return;
+        }
+
+        await _hostKeyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (HasKnownHost(host, port))
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(_sshPath))
+            {
+                throw new GitOperationException("未找到 ssh.exe，无法校验服务器主机指纹。");
+            }
+
+            var keys = await ScanHostKeysAsync(host, port, user, cancellationToken).ConfigureAwait(false);
+            if (keys.Count == 0)
+            {
+                throw new GitOperationException("无法读取服务器主机指纹，请检查服务器地址、SSH 端口与防火墙。");
+            }
+
+            var info = new HostKeyInfo(host, port, keys);
+            if (_hostKeyApprover is null || !_hostKeyApprover(info))
+            {
+                throw new GitOperationException("已取消：未信任服务器主机指纹。");
+            }
+
+            AppendKnownHosts(keys);
+        }
+        finally
+        {
+            _hostKeyGate.Release();
+        }
+    }
+
+    /// <summary>解析 ssh:// 或 scp 形式（[user@]host:path）的 SSH 地址；非 SSH 地址返回 false。</summary>
+    private static bool TryParseSshTarget(string url, out string host, out int port, out string user)
+    {
+        host = string.Empty;
+        user = string.Empty;
+        port = 22;
+        var text = (url ?? string.Empty).Trim();
+        if (text.Length == 0)
+        {
+            return false;
+        }
+
+        // scp 形式（user@host:path 或 host:path）：不带端口，按默认 22 处理。
+        if (!text.Contains("://", StringComparison.Ordinal))
+        {
+            var scp = ScpTargetRegex().Match(text);
+            if (!scp.Success)
+            {
+                return false;
+            }
+
+            host = scp.Groups["host"].Value.Trim('[', ']');
+            user = scp.Groups["user"].Success ? scp.Groups["user"].Value : string.Empty;
+            return host.Length > 0;
+        }
+
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Scheme, "ssh", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        host = uri.Host.Trim('[', ']');
+        if (host.Length == 0)
+        {
+            return false;
+        }
+
+        if (!uri.IsDefaultPort)
+        {
+            port = uri.Port;
+        }
+
+        user = Uri.UnescapeDataString(uri.UserInfo.Split(':', 2)[0]);
+        return true;
+    }
+
+    /// <summary>判断 known_hosts 是否已有该主机端口的记录（兼容 HashKnownHosts）。</summary>
+    private bool HasKnownHost(string host, int port)
+    {
+        try
+        {
+            if (!File.Exists(_knownHostsPath))
+            {
+                return false;
+            }
+
+            var target = port == 22 ? host : $"[{host}]:{port}";
+            foreach (var line in File.ReadLines(_knownHostsPath))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed[0] == '#')
+                {
+                    continue;
+                }
+
+                var hostField = trimmed.Split(new[] { ' ', '\t' }, 2, StringSplitOptions.RemoveEmptyEntries)[0];
+                foreach (var item in hostField.Split(','))
+                {
+                    if (string.Equals(item, target, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    if (item.StartsWith("|1|", StringComparison.Ordinal) && HashedHostMatches(item, target))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 文件不可读时按“没有记录”处理，后续 ssh 严格校验仍会失败而不是放行。
+        }
+
+        return false;
+    }
+
+    /// <summary>按 OpenSSH HashKnownHosts 的 HMAC-SHA1 规则校验哈希主机名。</summary>
+    private static bool HashedHostMatches(string entry, string host)
+    {
+        try
+        {
+            var parts = entry.Split('|');
+            if (parts.Length != 4 || parts[0].Length != 0 || parts[1] != "1")
+            {
+                return false;
+            }
+
+            var salt = Convert.FromBase64String(parts[2]);
+            var expected = Convert.FromBase64String(parts[3]);
+            using var hmac = new HMACSHA1(salt);
+            var actual = hmac.ComputeHash(Encoding.UTF8.GetBytes(host));
+            return CryptographicOperations.FixedTimeEquals(actual, expected);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>用临时 known_hosts 完成握手并读取服务器主机密钥（认证必然失败，不关心退出码）。</summary>
+    private async Task<IReadOnlyList<HostKeyEntry>> ScanHostKeysAsync(
+        string host,
+        int port,
+        string user,
+        CancellationToken cancellationToken)
+    {
+        var temp = Path.Combine(
+            Path.GetTempPath(),
+            "LanGit-known-hosts-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = _sshPath!,
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            var arguments = new[]
+            {
+                "-p", port.ToString(CultureInfo.InvariantCulture),
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=10",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "UserKnownHostsFile=" + temp,
+                "-o", "GlobalKnownHostsFile=NUL",
+                "-o", "PubkeyAuthentication=no",
+                "-o", "PasswordAuthentication=no",
+                "-o", "KbdInteractiveAuthentication=no",
+                "-o", "PreferredAuthentications=none",
+                "-o", "GSSAPIAuthentication=no",
+                "-o", "LogLevel=ERROR",
+            };
+            foreach (var argument in arguments)
+            {
+                startInfo.ArgumentList.Add(argument);
+            }
+
+            if (!string.IsNullOrWhiteSpace(user))
+            {
+                startInfo.ArgumentList.Add("-l");
+                startInfo.ArgumentList.Add(user);
+            }
+
+            startInfo.ArgumentList.Add(host);
+            startInfo.ArgumentList.Add("exit");
+
+            using var process = Process.Start(startInfo)
+                                ?? throw new GitOperationException("无法启动 ssh.exe 读取服务器主机指纹。");
+            var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch
+                {
+                    // 进程可能已退出。
+                }
+
+                throw new GitOperationException("读取服务器主机指纹超时。");
+            }
+
+            var errorText = await errorTask.ConfigureAwait(false);
+            if (!File.Exists(temp))
+            {
+                throw new GitOperationException(
+                    "无法读取服务器主机指纹："
+                    + (string.IsNullOrWhiteSpace(errorText) ? "SSH 未返回主机密钥。" : errorText.Trim()));
+            }
+
+            var entries = new List<HostKeyEntry>();
+            foreach (var line in await File.ReadAllLinesAsync(temp, cancellationToken).ConfigureAwait(false))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed[0] == '#')
+                {
+                    continue;
+                }
+
+                var parts = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 3)
+                {
+                    continue;
+                }
+
+                byte[] blob;
+                try
+                {
+                    blob = Convert.FromBase64String(parts[2]);
+                }
+                catch (FormatException)
+                {
+                    continue;
+                }
+
+                var fingerprint = "SHA256:"
+                                  + Convert.ToBase64String(SHA256.HashData(blob)).TrimEnd('=');
+                entries.Add(new HostKeyEntry(parts[1], fingerprint, trimmed));
+            }
+
+            return entries;
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temp))
+                {
+                    File.Delete(temp);
+                }
+            }
+            catch
+            {
+                // 临时文件清理失败不影响连接。
+            }
+        }
+    }
+
+    /// <summary>用户确认后把主机密钥追加到客户端托管的 known_hosts。</summary>
+    private void AppendKnownHosts(IReadOnlyList<HostKeyEntry> keys)
+    {
+        var directory = Path.GetDirectoryName(_knownHostsPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var existing = File.Exists(_knownHostsPath) ? File.ReadAllText(_knownHostsPath) : string.Empty;
+        var builder = new StringBuilder(existing);
+        if (builder.Length > 0 && builder[^1] != '\n')
+        {
+            builder.Append('\n');
+        }
+
+        foreach (var key in keys)
+        {
+            if (builder.ToString().Contains(key.KeyLine, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            builder.Append(key.KeyLine).Append('\n');
+        }
+
+        File.WriteAllText(_knownHostsPath, builder.ToString());
     }
 
     /// <summary>把 Git 原始错误翻译成用户可执行的中文提示。</summary>
@@ -265,7 +644,8 @@ public sealed partial class GitCli
 
         if (text.Contains("Host key verification failed", StringComparison.OrdinalIgnoreCase))
         {
-            return "主机指纹校验失败：远程主机可能与 known_hosts 记录不一致。";
+            return "主机指纹校验失败：服务器主机密钥与本地 known_hosts 记录不一致。"
+                   + "请先核实服务器身份；确认服务器重装或换机后，可在“设置 → 清除已信任主机指纹”后重新连接。";
         }
 
         if (text.Contains("non-fast-forward", StringComparison.OrdinalIgnoreCase)
@@ -318,7 +698,7 @@ public sealed partial class GitCli
         if (!IsAvailable)
         {
             throw new GitOperationException(
-                "未找到 git.exe。请安装 Git for Windows，或在设置中指定 git.exe 路径。");
+                "未找到 git.exe。请重新安装客户端（安装包内置 MinGit），或在设置中指定 git.exe 路径。");
         }
 
         var startInfo = new ProcessStartInfo
@@ -362,7 +742,8 @@ public sealed partial class GitCli
                 : "\"" + _sshPath.Replace('\\', '/') + "\"";
             startInfo.Environment["GIT_SSH_COMMAND"] =
                 $"{sshCommand} -i \"{key}\" -o IdentitiesOnly=yes -o BatchMode=yes "
-                + $"-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=\"{knownHosts}\"";
+                + $"-o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=NUL "
+                + $"-o UserKnownHostsFile=\"{knownHosts}\"";
             startInfo.Environment["GIT_SSH_VARIANT"] = "ssh";
         }
 
@@ -453,4 +834,9 @@ public sealed partial class GitCli
 
     [GeneratedRegex(@"(\d{1,3})%", RegexOptions.CultureInvariant)]
     private static partial Regex PercentRegex();
+
+    [GeneratedRegex(
+        @"^(?:(?<user>[^@/\s]+)@)?(?<host>\[[0-9a-fA-F:]+\]|[^:/\s]+):(?<path>.+)$",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex ScpTargetRegex();
 }

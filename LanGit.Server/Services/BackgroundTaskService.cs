@@ -1,5 +1,6 @@
 using LanGit.Core.Constants;
 using LanGit.Core.Paths;
+using LanGit.Server.Api;
 using LanGit.Server.Data;
 using LanGit.Server.Infrastructure;
 using LanGit.Shared;
@@ -34,6 +35,16 @@ public sealed class BackgroundTaskService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await RunStartupTasksAsync(stoppingToken).ConfigureAwait(false);
+        // 删除重试放到独立循环，避免等待仓库独占锁阻塞审计补录与 hooks 巡检。
+        await Task.WhenAll(
+            RunMainLoopAsync(stoppingToken),
+            RunDeletionRetryLoopAsync(stoppingToken))
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>主后台循环：spool 补录、hooks 巡检、统计刷新与日志/回收站清理。</summary>
+    private async Task RunMainLoopAsync(CancellationToken stoppingToken)
+    {
         var lastStats = DateTime.UtcNow;
         var lastHooks = DateTime.UtcNow;
         var lastCleanupDate = DateTime.Today;
@@ -94,6 +105,39 @@ public sealed class BackgroundTaskService : BackgroundService
         }
     }
 
+    /// <summary>独立的待删除仓库重试循环，每分钟探测一次，不与主循环争用锁等待时间。</summary>
+    private async Task RunDeletionRetryLoopAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await RetryPendingDeletionsAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("待删除仓库重试任务失败：" + ex);
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    break;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+    }
+
     /// <summary>启动期补录 spool 并修复 hooks，避免管理界面尚未打开时长时间不一致。</summary>
     private async Task RunStartupTasksAsync(CancellationToken stoppingToken)
     {
@@ -138,6 +182,70 @@ public sealed class BackgroundTaskService : BackgroundService
         catch (Exception ex)
         {
             _logger.Error("启动后台任务失败：" + ex);
+        }
+    }
+
+    /// <summary>重试所有停在 Deleting 状态的仓库删除；每个仓库使用独立作用域。</summary>
+    private async Task RetryPendingDeletionsAsync(CancellationToken stoppingToken)
+    {
+        List<int> ids;
+        User? admin;
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var repositories = scope.ServiceProvider.GetRequiredService<RepositoryService>();
+            ids = await repositories.GetPendingDeletionIdsAsync(stoppingToken).ConfigureAwait(false);
+            if (ids.Count == 0)
+            {
+                return;
+            }
+
+            admin = await scope.ServiceProvider.GetRequiredService<UserService>()
+                .FindFirstEnabledAdminAsync(stoppingToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("查询待删除仓库失败：" + ex.Message);
+            return;
+        }
+
+        if (admin is null)
+        {
+            _logger.Warn("存在待删除仓库，但没有启用的管理员可用于记录审计，稍后重试。");
+            return;
+        }
+
+        foreach (var id in ids)
+        {
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var repositories = scope.ServiceProvider.GetRequiredService<RepositoryService>();
+                await repositories.DeleteAsync(
+                        admin,
+                        id,
+                        stoppingToken,
+                        TimeSpan.FromMilliseconds(500))
+                    .ConfigureAwait(false);
+                _logger.Info($"已重试完成仓库删除：{id}。");
+            }
+            catch (ApiException ex) when (ex.Code == ApiErrorCodes.RepoDeleting)
+            {
+                _logger.Info($"仓库 {id} 仍有进行中的 Git 会话，稍后重试删除。");
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn($"重试删除仓库 {id} 失败：{ex.Message}");
+            }
         }
     }
 

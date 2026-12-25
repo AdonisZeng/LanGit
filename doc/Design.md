@@ -46,7 +46,7 @@
 - 团队成员使用 Studio 完成克隆、提交、拉取、推送等日常操作。
 - 管理员使用 Server 完成仓库、用户、权限、公钥与审计管理。
 - 身份、权限与审计在 SSH 层和 Git hooks 层真实生效，而不只是界面开关。
-- 发布物为自包含单文件：**客户端零依赖**（不需要 .NET、Git、OpenSSH Client）；服务端需要 Git for Windows 与 OpenSSH Server，这两项由首次配置向导检查。
+- 发布物为自包含单文件：**客户端零依赖**（安装包内置 MinGit，目标机不需要另装 .NET、Git、OpenSSH Client）；服务端需要 Git for Windows 与 OpenSSH Server，这两项由首次配置向导检查。
 
 ### 1.2 一期（MVP）范围
 
@@ -283,7 +283,7 @@ exit /b %errorlevel%
 | 服务端 UI | WPF + WPF-UI + CommunityToolkit.Mvvm |
 | 服务端 HTTP | ASP.NET Core（Kestrel）+ JWT Bearer |
 | 数据 | EF Core + SQLite（WAL）；Agent 用 `Microsoft.Data.Sqlite` |
-| Git | LibGit2Sharp；服务端另需 Git for Windows 2.35.2+ |
+| Git | LibGit2Sharp（本地状态/提交/历史）+ 客户端内置 MinGit（网络 clone/fetch/pull/push）；服务端另需 Git for Windows 2.35.2+ |
 | 客户端 UI | WPF + WPF-UI + CommunityToolkit.Mvvm |
 | 客户端安全 | JWT + DPAPI（`ProtectedData`） |
 | 日志 | `Microsoft.Extensions.Logging` + 文件 sink；Server/Agent 分文件 |
@@ -362,9 +362,11 @@ Match User lanssh
 - 不设置全局 `AllowUsers`，避免影响管理员自己的 SSH 使用。
 - 不设置 `AcceptEnv LAN_GIT_*` / `AcceptEnv GIT_*`，防止客户端注入身份或配置；Agent 仍会做环境变量白名单。
 - 配置使用 `# BEGIN LanGit` / `# END LanGit` 托管块，重写时整块替换，避免重复追加；块缺失时补写。
+- `Port` 是全局指令，单独写入文件最前面的 `# LanGit global BEGIN` / `# LanGit global END` 块，不能放进 `Match User` 块内。
 - 检测 `HKLM\SOFTWARE\OpenSSH\DefaultShell`：若是 PowerShell，提供 `.ps1` wrapper 并验证退出码/stderr；或者在向导中明确提示将 DefaultShell 改为 `cmd.exe`。两种方式都必须 M0 实测。
 - 修改后重启 `sshd`；重启会断开现有 SSH 会话，界面需二次确认并提示。
-- 防火墙放行 SSH 端口与 API 端口，默认限制 `LocalSubnet`。
+- 防火墙放行 SSH 端口与 API 端口，默认限制 `LocalSubnet`；端口变化时按当前配置重建规则。
+- 写入新 `Port` 前注释掉首个 `Match` 之前原有的全局 `Port` 指令（避免多值叠加导致新旧端口同时监听）；重启 sshd 前先执行 `sshd -t` 校验，失败自动恢复原配置且不重启。
 
 ### 4.3 authorized_keys 生成
 
@@ -761,7 +763,7 @@ User 1 ─── n AuditEntry
 ### 7.1 约定
 
 - 所有接口以 `/api` 为前缀，JSON 使用 camelCase。
-- 认证：`Authorization: Bearer <jwt>`，HS256，有效期 12 小时。
+- 认证：`Authorization: Bearer <jwt>`，HS256，有效期 12 小时；客户端在启动与工作区定时通过 `/api/auth/refresh` 续期。
 - 错误统一返回 `ProblemDetails`，并附 `code` 字段。
 - 分页统一请求 `page`（从 1 开始）与 `pageSize`（默认 20，最大 100），响应：
 
@@ -782,6 +784,7 @@ User 1 ─── n AuditEntry
 |---|---|---|---|---|
 | POST | `/api/auth/login` | 匿名 | 用户名密码登录，返回 JWT 与用户信息 | `auth.invalid_credentials`、`auth.locked_out` |
 | GET | `/api/auth/me` | 登录 | 当前用户信息与角色 | `auth.token_expired`、`user.disabled` |
+| POST | `/api/auth/refresh` | 登录 | 用当前有效 Token 续期 12 小时，返回新 Token 与系统信息 | `auth.token_expired`、`user.disabled` |
 | POST | `/api/auth/password` | 登录 | 修改自己的密码 | `auth.invalid_credentials`、`validation.failed` |
 | GET | `/api/me/keys` | 登录 | 自己的公钥列表 | `auth.token_expired` |
 | POST | `/api/me/keys` | 登录 | 上传公钥，返回指纹；每用户最多 10 把启用公钥 | `key.invalid`、`key.duplicate`、`key.revoked`、`key.limit_reached` |
@@ -805,10 +808,10 @@ User 1 ─── n AuditEntry
 
 | 方法 | 路径 | 权限 | 说明 | 主要错误码 |
 |---|---|---|---|---|
-| GET | `/api/repos` | 登录 | 当前用户可见的仓库列表 | `auth.token_expired` |
+| GET | `/api/repos` | 登录 | 当前用户可见的仓库列表（不包含正在删除的 Deleting 仓库） | `auth.token_expired` |
 | GET | `/api/repos/{id}` | 成员/Admin | 仓库详情与克隆信息 | `repo.not_found`、`perm.denied` |
 | POST | `/api/repos` | Admin；Developer 视 `allowDeveloperCreateRepository` 而定 | 创建裸仓库并安装 hooks；先装 hooks 再写库。ReadOnly 一律拒绝 | `repo.name_taken`、`repo.invalid_name`、`repo.create_forbidden` |
-| DELETE | `/api/repos/{id}` | Admin | 置 `Deleting` → 拒绝新会话 → 等待独占锁（在途会话结束，最多 60s）→ 移入回收目录 → 删除数据库行；超时保持 `Deleting` 并报错 | `repo.not_found`、`repo.deleting` |
+| DELETE | `/api/repos/{id}` | Admin | 置 `Deleting` → 拒绝新会话 → 等待独占锁（在途会话结束，最多 60s）→ 移入回收目录 → 删除数据库行；超时保持 `Deleting`，支持再次调用或后台任务重试 | `repo.not_found`、`repo.deleting` |
 | POST | `/api/repos/{id}/maintenance` | Admin | 置 `Maintaining` → 等待独占锁（最多 30s）→ `git gc` → 恢复 `Active`；超时则回滚状态并报错 | `repo.not_found`、`repo.locked` |
 | GET | `/api/repos/{id}/members` | Admin | 成员列表 | `repo.not_found` |
 | PUT | `/api/repos/{id}/members/{userId}` | Admin | 设置成员级别（Read/Write/Maintainer） | `repo.not_found`、`user.not_found`、`validation.failed` |
@@ -984,6 +987,7 @@ User 1 ─── n AuditEntry
 | 日志清理 | 每次启动 + 每天 | 删除 7 天前的进程日志 |
 | 回收站清理 | 每天 | 删除 `trash\` 中超过 30 天的仓库 |
 | 存储位置自愈 | 启动时 | 先按名字修复“目录已搬、数据库未改”的 `DiskPath`，再把没搬完的仓库补搬到当前根目录；失败只记日志 |
+| 待删除仓库重试 | 独立循环：启动后立即 + 每 1 分钟 | 对残留 `Deleting` 仓库重试删除；短锁等待探测（500ms），仍被占用则下一轮继续，不阻塞 spool 补录与 hooks 巡检 |
 
 统计刷新使用后台线程，避免 UI 卡顿；`SizeBytes` 是估算值，界面标注“约”。维护任务异常退出时，下次启动把残留 `Maintaining` 复位为 `Active`。
 
@@ -1019,13 +1023,14 @@ User 1 ─── n AuditEntry
       全部暂存/取消全部、提交信息输入与提交按钮。
     - 历史：提交列表（作者首字头像 + 短 SHA）与下方三栏提交详情——左栏提交信息（信息、作者、时间、SHA、
       变更文件数与增删统计），中栏变更文件（A/M/D/R 语义色标记 + 文件名/目录 + 该文件增删行数），
-      右栏该文件的文本差异（虚拟化逐行渲染，新增行 + 号与淡绿底，删除行 - 号与淡红底，行首带新旧行号）。
+      右栏该文件的文本差异（虚拟化逐行渲染，新增行 + 号与淡绿底，删除行 - 号与淡红底，行首单列行号：
+      新增/上下文行显示新文件行号，删除行显示旧文件行号）。
       差异只按选中的文件按需读取，避免一次渲染整份提交补丁。
     - 分支：本地分支列表含领先/落后计数，双击切换、新建分支。
     - 服务器：服务端信息（地址、版本、SSH 通道、最低客户端）、仓库成员与保护分支、
       最近审计（仅管理员可见，非管理员不请求该接口）。
   - 右栏：当前分支与同步状态、仓库概览统计（待提交/已暂存/提交数/分支数）、
-    服务器仓库克隆地址与克隆入口、Git 进度条与最近一次操作文本。
+    服务器仓库克隆地址与克隆入口、远端地址修复入口、Git 进度条与最近一次操作文本。
   - 状态栏：状态点 + 最近一次操作结果、刷新时间。
 - 设置对话框：Git 身份、工具路径与 SSH 密钥、运行日志、程序更新。
 - 分支、改密等对话框与主界面共用同一套主题资源。
@@ -1083,15 +1088,15 @@ User 1 ─── n AuditEntry
 3. `repo.Network.Push`，显示进度。
 4. 失败时解析 stderr：无权限、保护分支、非快进、hooks 缺失、连接失败，分别给出中文提示。
 
-### 9.3 LibGit2Sharp 使用要点
+### 9.3 Git 操作要点
 
 - 每个打开的仓库持有一个 `Repository` 实例，切换仓库时释放。
 - 所有 Git 操作放到后台线程，UI 线程只接收进度与结果；同一仓库的操作串行化。
-- SSH 凭据使用 `SshUserKeyCredentials`，用户名为 `lanssh`，公钥与私钥为本地文件路径。
-- `SshUserKeyCredentials` 在当前版本提供 `Passphrase` 属性（以实际安装包版本为准）：一期统一空口令，二期开放口令输入；这不是 API 限制。
-- 主机校验：必须显式设置 `CertificateCheck`（libgit2 在未设置回调时可能不做主机校验）。LibGit2Sharp 未提供稳定的 `KnownHostsFile` 直接入口（以实际安装包版本为准），统一用回调获取 SHA256 主机指纹，与 `%APPDATA%\LanGit\known_hosts` 中保存的指纹比对。
-  - 首次连接展示指纹，用户确认后保存。
-  - 指纹变化时阻断连接并要求确认。
+- 本地状态、暂存、提交、历史与差异使用 LibGit2Sharp；网络操作（clone/fetch/pull/push）走随客户端安装包携带的 MinGit（`git.exe` 与 `ssh.exe`），目标机无需另装 Git 或 OpenSSH。
+- SSH 凭据通过 `GIT_SSH_COMMAND` 注入客户端托管的 RSA 私钥、`IdentitiesOnly`、`BatchMode` 与 known_hosts，用户名为服务端配置的 SSH 账户。
+- 主机校验：`StrictHostKeyChecking=yes`，只信任 `%APPDATA%\LanGit\known_hosts`。
+  - 首次连接用临时 known_hosts 读取主机密钥，展示 SHA256 指纹，用户确认后写入正式记录。
+  - 指纹变化时阻断连接；用户需核实服务器身份后在设置页清除已信任主机指纹再重新确认。
 - 进度回调用于克隆/推送进度条，避免界面假死。
 - 对 `Repository.IsValid` 做本地仓库校验，防止用户选错目录。
 
@@ -1115,6 +1120,9 @@ User 1 ─── n AuditEntry
 | 网络不可达 | 提示检查地址、端口与防火墙 |
 | 客户端版本过低 | 提示升级，并给出服务器要求的最低版本 |
 | 客户端版本高于服务端 | 允许登录，提示部分功能可能不可用 |
+| 服务器地址/SSH 端口变化 | 右栏提供“修复服务器远端地址”，按当前连接地址重写同名服务器仓库的 remote |
+| 首次连接主机指纹 | 展示服务器 SSH 主机 SHA256 指纹，用户确认后写入客户端 known_hosts |
+| 主机指纹变化 | 阻断连接并提示；核实服务器身份后可在设置页清除已信任主机指纹 |
 
 ### 9.5 本地配置与安全
 
@@ -1123,7 +1131,7 @@ User 1 ─── n AuditEntry
 - 私钥保存在用户 `.ssh` 目录，客户端不复制、不上传私钥；私钥文件 ACL 仅当前用户可读。
 - 公钥上传只发送公钥内容；服务端计算并返回指纹。
 - `known_hosts` 只保存主机、端口与 SHA256 指纹，不保存密钥。
-- 一期私钥为空口令，属已接受风险：笔记本失窃即可用该私钥推送；二期支持口令或 DPAPI 包装。`SshUserKeyCredentials.Passphrase` 已具备，二期不需要换库。
+- 一期私钥为空口令，属已接受风险：笔记本失窃即可用该私钥推送；二期支持口令或 DPAPI 包装。
 
 ### 9.6 能力边界
 
@@ -1224,7 +1232,7 @@ Agent 是内部辅助程序，不是用户入口；Server 与 Agent 必须放在
 **为什么拆成两个安装包**
 
 - 程序内更新直接读 GitHub Releases 下载安装包；整包里客户端与服务端各占一半，
-  只升一半的机器要白下载另一组件（整包约 126 MB，服务器端包约 84 MB、客户端包约 44 MB）。
+  只升一半的机器要白下载另一组件（整包约 126 MB，服务器端包约 84 MB；客户端包内置 MinGit，体积相应增加）。
 - 拆包后 Server 只下载 `LanGit-Server-Setup-*`，Studio 只下载 `LanGit-Client-Setup-*`。
 - 两个包共用同一个 `AppId`、装到同一目录（`{autopf}\LanGit`），因此可以先装一个再追加另一个，
   卸载信息仍只有一份，卸载会同时删掉两个组件的文件。
@@ -1263,7 +1271,7 @@ Set-Service sshd -StartupType Automatic
 
 ### 10.4 客户端部署
 
-1. 将 `LanGit-Client-Setup-<版本>.exe` 发给成员（只含 `LanGit.Studio.exe`，约 44 MB），
+1. 将 `LanGit-Client-Setup-<版本>.exe` 发给成员（含 `LanGit.Studio.exe` 与内置 MinGit），
    双击安装后从开始菜单运行；也可以直接分发 `LanGit.Studio.exe` 单文件。
 2. 输入服务器地址、账号密码。
 3. 首次克隆时自动生成并上传 SSH 公钥，不依赖 `ssh-keygen`。
@@ -1435,7 +1443,7 @@ Set-Service sshd -StartupType Automatic
 | Git “dubious ownership” | 推送失败 | `lanssh` 配置 `safe.directory=*`；Git 2.35.2+ | M0 |
 | libssh2 < 1.11.0 不支持 WinCNG 的 RSA-SHA2，OpenSSH 8.8+ 默认禁用 `ssh-rsa` | 客户端无法克隆/推送 | M0 核对捆绑 libssh2 版本；升级原生库、换 OpenSSL 后端，或临时放行 `ssh-rsa`（ADR-009） | M0 |
 | 托管 RSA PEM 格式不被 libssh2 接受 | 客户端无法克隆 | M0 实测；回退 BouncyCastle OpenSSH 格式 | M0 |
-| `CertificateCheck` 未生效导致不校验主机 | 中间人风险 | 强制设置回调；M0 验证指纹不匹配时连接失败 | M0 |
+| SSH 主机指纹首次连接被自动信任 | 中间人风险 | `StrictHostKeyChecking=yes`；首次连接展示 SHA256 指纹并要求用户确认；提供清除已知主机入口 | M0 |
 | `sshd` DefaultShell 为 PowerShell | wrapper 退出码/stderr 失真 | 检测并生成 `.ps1` wrapper 或改回 `cmd.exe`；双壳测试 | M0 |
 | WPF + ASP.NET Core 单文件发布异常 | 目标机无法启动 | 干净虚拟机验证；保留非单文件回退 | M0 |
 | Agent 单文件冷启动慢 | 首次推送延迟 | 关闭压缩；热启动缓存；SLO 监控 | M0 |

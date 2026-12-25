@@ -125,6 +125,7 @@ public static class ApiHost
 
         var app = builder.Build();
         app.UseMiddleware<ApiExceptionMiddleware>();
+        app.UseMiddleware<ClientVersionMiddleware>();
         app.UseAuthentication();
         app.UseMiddleware<UserStateMiddleware>();
         app.UseAuthorization();

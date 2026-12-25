@@ -606,30 +606,25 @@ public sealed class SshConfigService
             "    X11Forwarding no\r\n" +
             $"    AuthorizedKeysFile {authorizedKeys}\r\n" +
             "# END LanGit\r\n";
+        var portBlock =
+            "# LanGit global BEGIN\r\n" +
+            $"Port {_settings.Config.SshPort.ToString(CultureInfo.InvariantCulture)}\r\n" +
+            "# LanGit global END\r\n";
 
         const string begin = "# BEGIN LanGit";
         const string end = "# END LanGit";
-        var startIndex = original.IndexOf(begin, StringComparison.Ordinal);
-        var endIndex = original.IndexOf(end, StringComparison.Ordinal);
-        string updated;
-        if (startIndex >= 0 && endIndex > startIndex)
-        {
-            var endOfBlock = endIndex + end.Length;
-            if (endOfBlock < original.Length && original[endOfBlock] == '\r')
-            {
-                endOfBlock += 2;
-            }
-            else if (endOfBlock < original.Length && original[endOfBlock] == '\n')
-            {
-                endOfBlock += 1;
-            }
-
-            updated = original[..startIndex] + block + original[endOfBlock..];
-        }
-        else
-        {
-            updated = original.TrimEnd() + "\r\n\r\n" + block;
-        }
+        // Port 是全局指令，不能放在 Match 块内部（Windows 默认 sshd_config 末尾
+        // 有 Match Group administrators，会把后续指令都变成条件指令），必须单独
+        // 放到文件最前面，并替换上一版留下的端口块。
+        var updated = RemoveManagedBlock(
+            original,
+            "# LanGit global BEGIN",
+            "# LanGit global END");
+        // OpenSSH 的 Port 是可叠加的多值指令：原配置里若还有未注释的全局 Port，
+        // 只追加新 Port 会让 sshd 同时监听新旧两个端口，必须先注释掉它们。
+        updated = DisableGlobalPortDirectives(updated, out var disabledPorts);
+        updated = portBlock + "\r\n" + updated.TrimStart('\r', '\n');
+        updated = UpsertManagedBlock(updated, begin, end, block);
 
         var backup = configPath + ".lanGitBackup";
         if (!File.Exists(backup))
@@ -641,6 +636,36 @@ public sealed class SshConfigService
         await File.WriteAllTextAsync(temp, updated, cancellationToken).ConfigureAwait(false);
         File.Move(temp, configPath, overwrite: true);
         messages.Add("sshd_config 托管块已更新，原文件备份为 sshd_config.lanGitBackup。");
+        if (disabledPorts > 0)
+        {
+            messages.Add($"已注释 sshd_config 中原有的 {disabledPorts} 条全局 Port 指令，避免新旧端口同时监听。");
+        }
+
+        if (HasActiveIncludeDirective(updated))
+        {
+            messages.Add("提示：sshd_config 含 Include 指令，若包含的配置文件中另有 Port 指令，sshd 仍会同时监听该端口。");
+        }
+
+        // 重启前先校验配置：语法错误会导致 sshd 起不来，失败时立即回滚，不影响现有 SSH 服务。
+        var sshdExe = await LocateSshdExecutableAsync(cancellationToken).ConfigureAwait(false);
+        if (sshdExe is not null)
+        {
+            var test = await ShellRunner.RunAsync(
+                    sshdExe,
+                    new[] { "-t", "-f", configPath },
+                    20000,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (test.ExitCode != 0)
+            {
+                await File.WriteAllTextAsync(configPath, original, cancellationToken).ConfigureAwait(false);
+                messages.Add("失败：sshd 配置校验未通过（未重启 sshd），已恢复原配置：" + test.Output.Trim());
+                _settings.Logger.Error("sshd_config 校验失败，已回滚：" + test.Output);
+                return (false, messages);
+            }
+
+            messages.Add("sshd_config 语法校验通过。");
+        }
 
         var shell = GetDefaultShell();
         if (!string.IsNullOrWhiteSpace(shell)
@@ -663,6 +688,158 @@ public sealed class SshConfigService
 
         messages.Add("失败：重启 sshd 失败：" + restart.Output);
         return (false, messages);
+    }
+
+    /// <summary>替换或追加一个托管块，块不存在时追加到文件末尾。</summary>
+    private static string UpsertManagedBlock(string text, string begin, string end, string block)
+    {
+        var startIndex = text.IndexOf(begin, StringComparison.Ordinal);
+        var endIndex = startIndex >= 0
+            ? text.IndexOf(end, startIndex + begin.Length, StringComparison.Ordinal)
+            : -1;
+        if (startIndex >= 0 && endIndex > startIndex)
+        {
+            var endOfBlock = endIndex + end.Length;
+            if (endOfBlock < text.Length && text[endOfBlock] == '\r')
+            {
+                endOfBlock++;
+            }
+
+            if (endOfBlock < text.Length && text[endOfBlock] == '\n')
+            {
+                endOfBlock++;
+            }
+
+            return text[..startIndex] + block + text[endOfBlock..];
+        }
+
+        return text.TrimEnd() + "\r\n\r\n" + block;
+    }
+
+    /// <summary>删除托管块；不存在时原样返回。</summary>
+    private static string RemoveManagedBlock(string text, string begin, string end)
+    {
+        var startIndex = text.IndexOf(begin, StringComparison.Ordinal);
+        if (startIndex < 0)
+        {
+            return text;
+        }
+
+        var endIndex = text.IndexOf(end, startIndex + begin.Length, StringComparison.Ordinal);
+        if (endIndex < 0)
+        {
+            return text;
+        }
+
+        var endOfBlock = endIndex + end.Length;
+        if (endOfBlock < text.Length && text[endOfBlock] == '\r')
+        {
+            endOfBlock++;
+        }
+
+        if (endOfBlock < text.Length && text[endOfBlock] == '\n')
+        {
+            endOfBlock++;
+        }
+
+        return text[..startIndex] + text[endOfBlock..];
+    }
+
+    /// <summary>注释掉首个 Match 之前未注释的全局 Port 行（保留原文，便于追溯与恢复）。</summary>
+    private static string DisableGlobalPortDirectives(string text, out int disabledCount)
+    {
+        disabledCount = 0;
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var inMatch = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var trimmed = lines[i].Trim();
+            if (trimmed.Length == 0 || trimmed[0] == '#')
+            {
+                continue;
+            }
+
+            var space = trimmed.IndexOfAny(new[] { ' ', '\t' });
+            var keyword = space >= 0 ? trimmed[..space] : trimmed;
+            if (keyword.Equals("Match", StringComparison.OrdinalIgnoreCase))
+            {
+                inMatch = true;
+                continue;
+            }
+
+            if (!inMatch && keyword.Equals("Port", StringComparison.OrdinalIgnoreCase))
+            {
+                lines[i] = "# Disabled by LanGit: " + trimmed;
+                disabledCount++;
+            }
+        }
+
+        return string.Join("\r\n", lines);
+    }
+
+    /// <summary>是否存在未注释的 Include 指令。</summary>
+    private static bool HasActiveIncludeDirective(string text)
+    {
+        foreach (var line in text.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith("Include ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("Include\t", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>定位 sshd.exe：优先取 sshd 服务的实际可执行文件路径，兼容自定义安装目录。</summary>
+    private static async Task<string?> LocateSshdExecutableAsync(CancellationToken cancellationToken)
+    {
+        string? fromService = null;
+        try
+        {
+            var result = await ShellRunner.RunPowerShellAsync(
+                    "(Get-CimInstance Win32_Service -Filter \"Name='sshd'\" -ErrorAction SilentlyContinue).PathName",
+                    15000,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            var raw = result.Output.Trim();
+            if (raw.StartsWith('"'))
+            {
+                var end = raw.IndexOf('"', 1);
+                if (end > 1)
+                {
+                    fromService = raw[1..end];
+                }
+            }
+            else if (raw.Length > 0)
+            {
+                fromService = raw.Split(' ')[0];
+            }
+        }
+        catch
+        {
+            // 查询服务路径失败时退回默认安装路径。
+        }
+
+        foreach (var candidate in new[]
+                 {
+                     fromService,
+                     Path.Combine(
+                         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                         "OpenSSH",
+                         "sshd.exe"),
+                     Path.Combine(Environment.SystemDirectory, "OpenSSH", "sshd.exe"),
+                 })
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) && File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -732,7 +909,13 @@ public sealed class SshConfigService
         }
     }
 
-    /// <summary>为 API 与 SSH 端口添加局域网防火墙规则（幂等）。</summary>
+    /// <summary>按当前配置重建 API 与 SSH 端口的局域网防火墙规则。</summary>
+    public Task EnsureFirewallAsync(CancellationToken cancellationToken = default)
+    {
+        return ApplyFirewallAsync(cancellationToken);
+    }
+
+    /// <summary>为 API 与 SSH 端口重建局域网防火墙规则（幂等，端口变化时同步更新）。</summary>
     private async Task ApplyFirewallAsync(CancellationToken cancellationToken)
     {
         var apiPort = _settings.Config.ApiPort.ToString(CultureInfo.InvariantCulture);
@@ -740,11 +923,13 @@ public sealed class SshConfigService
         var script = string.Format(
             CultureInfo.InvariantCulture,
             "$api = Get-NetFirewallRule -DisplayName 'LanGit API' -ErrorAction SilentlyContinue; " +
-            "if (-not $api) {{ New-NetFirewallRule -DisplayName 'LanGit API' -Direction Inbound " +
-            "-Protocol TCP -LocalPort {0} -RemoteAddress LocalSubnet -Action Allow | Out-Null }}; " +
+            "if ($api) {{ $api | Remove-NetFirewallRule }}; " +
+            "New-NetFirewallRule -DisplayName 'LanGit API' -Direction Inbound " +
+            "-Protocol TCP -LocalPort {0} -RemoteAddress LocalSubnet -Action Allow | Out-Null; " +
             "$ssh = Get-NetFirewallRule -DisplayName 'LanGit SSH' -ErrorAction SilentlyContinue; " +
-            "if (-not $ssh) {{ New-NetFirewallRule -DisplayName 'LanGit SSH' -Direction Inbound " +
-            "-Protocol TCP -LocalPort {1} -RemoteAddress LocalSubnet -Action Allow | Out-Null }}",
+            "if ($ssh) {{ $ssh | Remove-NetFirewallRule }}; " +
+            "New-NetFirewallRule -DisplayName 'LanGit SSH' -Direction Inbound " +
+            "-Protocol TCP -LocalPort {1} -RemoteAddress LocalSubnet -Action Allow | Out-Null",
             apiPort,
             sshPort);
         var result = await ShellRunner.RunPowerShellAsync(script, 30000, cancellationToken)

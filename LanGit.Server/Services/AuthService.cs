@@ -69,6 +69,22 @@ public sealed class AuthService
         return new LoginResponse(token, UserService.ToDto(user), BuildSystemInfo());
     }
 
+    /// <summary>当前 Token 有效时签发续期 Token；不增加 TokenVersion，不影响其他已登录会话。</summary>
+    public async Task<LoginResponse> RefreshAsync(
+        User current,
+        CancellationToken cancellationToken = default)
+    {
+        var user = await _db.Users
+            .FirstOrDefaultAsync(x => x.Id == current.Id, cancellationToken)
+            .ConfigureAwait(false);
+        if (user is null || !user.IsEnabled || user.TokenVersion != current.TokenVersion)
+        {
+            throw new ApiException(401, ApiErrorCodes.AuthTokenExpired, "登录已失效，请重新登录。");
+        }
+
+        return new LoginResponse(IssueToken(user), UserService.ToDto(user), BuildSystemInfo());
+    }
+
     /// <summary>修改自己的密码，返回携带新 Token 的登录响应。</summary>
     public async Task<LoginResponse> ChangePasswordAsync(
         User current,
@@ -169,7 +185,7 @@ public sealed class AuthService
         {
             throw new ApiException(
                 400,
-                ApiErrorCodes.ValidationFailed,
+                ApiErrorCodes.ClientVersionTooLow,
                 $"客户端版本过低，请升级到 {LanGitConstants.MinClientVersion} 或更高版本。");
         }
     }

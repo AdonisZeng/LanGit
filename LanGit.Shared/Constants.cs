@@ -82,6 +82,9 @@ public static class ApiErrorCodes
     /// <summary>Token 过期或失效。</summary>
     public const string AuthTokenExpired = "auth.token_expired";
 
+    /// <summary>客户端版本低于服务端要求的最低版本。</summary>
+    public const string ClientVersionTooLow = "client.version_too_low";
+
     /// <summary>角色不足。</summary>
     public const string AuthForbidden = "auth.forbidden";
 

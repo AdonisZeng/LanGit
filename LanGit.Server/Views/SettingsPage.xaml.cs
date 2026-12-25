@@ -286,6 +286,8 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
             var localOnly = ClientGuideBuilder.IsLocalOnly(bind);
 
             var config = App.Settings.Config;
+            var oldApiPort = config.ApiPort;
+            var oldSshPort = config.SshPort;
             config.ApiPort = apiPort;
             config.ApiBindAddress = bind;
             config.SshPort = sshPort;
@@ -293,7 +295,27 @@ public partial class SettingsPage : System.Windows.Controls.UserControl, IRefres
             config.GitPath = GitPathBox.Text.Trim();
             config.AllowDeveloperCreateRepository = AllowDeveloperCreateCheck.IsChecked == true;
             await App.Settings.SaveConfigAsync().ConfigureAwait(true);
-            StatusText.Text = "配置已保存。API 端口/绑定地址的修改需要重启程序生效。";
+            var portNote = string.Empty;
+            if (apiPort != oldApiPort || sshPort != oldSshPort)
+            {
+                try
+                {
+                    await App.WithScopeAsync(async services =>
+                        await services.GetRequiredService<SshConfigService>()
+                            .EnsureFirewallAsync().ConfigureAwait(true)).ConfigureAwait(true);
+                    portNote = "防火墙规则已按新端口更新。";
+                }
+                catch (Exception ex)
+                {
+                    portNote = "防火墙规则更新失败：" + ex.Message;
+                }
+            }
+
+            StatusText.Text = "配置已保存。API 端口/绑定地址的修改需要重启程序生效。"
+                              + (sshPort != oldSshPort
+                                  ? "SSH 端口已改变，请点击“应用 SSH 配置”写入 sshd 并重启服务。"
+                                  : string.Empty)
+                              + (portNote.Length > 0 ? " " + portNote : string.Empty);
             DetailText.Text = localOnly
                 ? $"当前绑定地址 {bind} 只监听本机，局域网里的客户端连不上；需要对外提供服务时请改为 0.0.0.0。"
                 : string.Empty;

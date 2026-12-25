@@ -44,6 +44,14 @@ public sealed class AuthController : ControllerBase
         return Ok(UserService.ToDto(user));
     }
 
+    /// <summary>用当前有效 Token 续期，返回新的 12 小时会话。</summary>
+    [HttpPost("refresh")]
+    public async Task<ActionResult<LoginResponse>> Refresh(CancellationToken cancellationToken)
+    {
+        var user = await _current.GetRequiredAsync(cancellationToken).ConfigureAwait(false);
+        return Ok(await _auth.RefreshAsync(user, cancellationToken).ConfigureAwait(false));
+    }
+
     /// <summary>修改自己的密码，返回新 Token 以保持会话可用。</summary>
     [HttpPost("password")]
     public async Task<ActionResult<LoginResponse>> ChangePassword(
